@@ -14,14 +14,13 @@ OmniRec is a local screen recorder for Atmosphère and Ultrahand. Hold a shortcu
 - When moving between games and HOME, the recorder waits for a keyframe and keeps writing to the same file when the encoder settings are compatible. Changes in stream parameters or reaching about 3 GiB can start another part. History groups parts by an embedded recording ID, even after a rename.
 - Configurable filename patterns, a countdown of up to five seconds and six positions for the optional timer. Adjust countdown and timer opacity separately.
 
-## Install
+## Quick start
 
-1. Set up [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). OmniRec includes its own capture core. Disable Switch Frame Tap and its auto-start before rebooting if it owns the capture service.
-2. [Build the SD card folder](BUILD.md). The GitHub source archive is not an installable package.
-3. Finish saving any recordings, back up your settings and power off. Merge the generated `atmosphere`, `config` and `switch` directories into the SD card root, including the hidden `switch/.overlays/` directory.
-4. Boot to HOME, open OmniRec in Ultrahand and check the overlay and module versions. Select **sys-module** and press **A** if the service is off.
+[Download OmniRec-0.9.29.zip](https://github.com/do-kiss/OmniRec/releases/download/v0.9.29/OmniRec-0.9.29.zip) · [Release notes](https://github.com/do-kiss/OmniRec/releases/tag/v0.9.29)
 
-Update all three modules, the overlay and the languages together. Only the launcher ships with a `boot2.flag`. Check auto-start after updating if you previously disabled it.
+OmniRec runs on [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) with [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). Open OmniRec in Ultrahand. If **sys-module** is off, select it and press **A** to start it immediately. Auto-start is enabled by default. Press **Y** to toggle it independently.
+
+On the home page, hold **A** for 0.8 seconds to start recording. Hold it again to stop and save.
 
 ## Controls
 
@@ -39,7 +38,9 @@ The countdown continues when you close the overlay. You can manage older videos 
 
 ## Files and support
 
-Recordings live in `sdmc:/OmniRec/`. Settings, 14 language packs and logs are in `sdmc:/config/OmniRec/`. The overlay follows Ultrahand’s language. The header shows free system memory. After disabling the service, existing sessions can delay memory recovery. Save and close the game to release its connections. Persistent system sessions may require a reboot.
+Recordings live in `sdmc:/OmniRec/`. Settings, 14 language packs and logs are in `sdmc:/config/OmniRec/`. The overlay follows Ultrahand’s language. The header shows free system memory. After disabling the service, existing sessions can delay memory recovery. Save and close the game to release its connections.
+
+OmniRec includes its own capture core. It uses the same capture service as Switch Frame Tap. Enable only one at a time and disable auto-start for the other.
 
 When [reporting a problem](https://github.com/do-kiss/OmniRec/issues), include the firmware, Atmosphère, Ultrahand and OmniRec versions, recording settings and reproduction steps. Remove private information from log excerpts.
 

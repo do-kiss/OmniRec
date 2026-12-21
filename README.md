@@ -15,14 +15,13 @@ OmniRec 是为 Atmosphère 和 Ultrahand 开发的本地录屏插件。长按快
 - **录制提示**　倒计时默认 3 秒，可关闭或设置为 1 至 5 秒。胶囊有六个位置，也可以关闭。倒计时与胶囊的透明度可分别调整。
 - **录制记录**　按录制开始日期分组，显示起止时间、时长和大小。可以在录制时管理以前的视频，当前录制的所有分段会暂时隐藏。
 
-## 安装
+## 快速上手
 
-1. 确认 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 与 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay) 已正常运行。OmniRec 自带采集核心，无需安装 Switch Frame Tap。两者会占用同一采集服务，请只启用其中一套。
-2. 按[构建说明](BUILD.md)生成安装目录。GitHub 的源码 ZIP 不能直接复制到 SD 卡使用。
-3. 停止录制，备份配置后关机。将安装目录里的 `atmosphere`、`config`、`switch` 合并到 SD 卡根目录。请确认隐藏目录 `switch/.overlays/` 也已复制。
-4. 启动系统，从 Ultrahand 打开 **OmniRec**，核对左上角和后台模块的版本。若后台已关闭，选中「后台模块」按 **A** 开启。
+[下载 OmniRec-0.9.29.zip](https://github.com/do-kiss/OmniRec/releases/download/v0.9.29/OmniRec-0.9.29.zip) · [发布说明](https://github.com/do-kiss/OmniRec/releases/tag/v0.9.29)
 
-安装目录仅为启动器提供 `boot2.flag`。如果之前关闭了自启动，覆盖更新后请再次检查。升级时请一起替换三个模块、界面和语言文件。请勿在录制、保存或系统运行时拔卡。
+OmniRec 适用于 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 Ultrahand 打开 OmniRec，若「后台模块」处于关闭状态，选中它按 **A** 即可启动。默认开启开机自启，按 **Y** 可单独切换。
+
+回到首页，长按 **A** 0.8 秒开始录制，再次长按即可停止并保存。
 
 ## 常用操作
 
@@ -47,9 +46,9 @@ OmniRec 是为 Atmosphère 和 Ultrahand 开发的本地录屏插件。长按快
 | `/config/OmniRec/lang/` | 14 种语言，跟随 Ultrahand |
 | `/config/OmniRec/launcher.txt`、`log.txt` | 启动器与采集核心日志 |
 
-**关闭后台后内存没有马上恢复？** 标题显示的是系统内存池剩余容量。已有游戏或系统连接尚未释放时，核心会继续转发请求，连接清空后再退出。可先保存游戏进度并正常关闭游戏。长期存在的系统连接可能需要重启才能释放。
+**关闭后台后内存没有马上恢复？** 标题显示的是系统内存池剩余容量。已有游戏或系统连接尚未释放时，核心会继续转发请求，连接清空后再退出。可先保存游戏进度并正常关闭游戏。
 
-**提示采集冲突？** 关闭占用采集服务的模块及其自启动，再重启系统。只在 SD 卡上保留另一套插件的文件通常不会造成冲突。
+**提示采集冲突？** OmniRec 自带采集核心，与 Switch Frame Tap 共用同一采集服务。请只启用其中一套，并关闭另一套的自启动。
 
 遇到问题请在 [Issues](https://github.com/do-kiss/OmniRec/issues) 提供系统、Atmosphère、Ultrahand 和 OmniRec 版本、使用场景、录制规格及复现步骤。请先删除日志中的个人信息。
 
