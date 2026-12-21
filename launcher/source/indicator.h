@@ -1,0 +1,365 @@
+#pragma once
+#include <stdint.h>
+#include <math.h>
+#include <string.h>
+#include "indicator_font.h"
+#include "hud_labels.h"
+static unsigned hudLanguage=0;
+
+// VI positions use a 1920x1080 canvas. Keep the layer and its backing
+// texture 1:1. The banner at 720p is 194x50 with 20px top/right margins.
+enum { HudWidth=304, HudHeight=256, BannerWidth=291, BannerHeight=75 };
+// The HUD process has one layer. Bottom slots move the local art as well
+// as the layer, keeping the entire 304x256 surface inside the display.
+#ifdef OMNI_MENU_CARD
+typedef uint16_t HudPixel;
+enum { CountRadius=89 };
+#else
+typedef uint32_t HudPixel;
+enum { CountRadius=111 };
+#endif
+static unsigned hudSlot=2;
+static int bannerY(void) { return hudSlot>=3?HudHeight-BannerHeight:0; }
+static inline unsigned pixelIndex(unsigned x,unsigned y) {
+    // RGBA8888: 16 pixels per GOB row, 16 GOBs per block column.
+    return (y/128)*HudWidth*128+(x/16)*2048+((y%128)/8)*128+
+           ((x%16)/8)*64+((y%8)/2)*16+((x%8)/4)*8+(y%2)*4+x%4;
+}
+// Blend a coverage sample against the panel before applying global opacity.
+// In particular, the edge of the red core must not punch holes in the panel.
+static unsigned mixPixel(unsigned a,unsigned b,float t) {
+    if(t<=0) return a;
+    if(t>=1) return b;
+    unsigned p=0;
+    for(int n=0;n<16;n+=4) {
+        int av=(a>>n)&15,bv=(b>>n)&15;
+        p|=(unsigned)(av+(bv-av)*t+.5f)<<n;
+    }
+    return p;
+}
+// Only boundary pixels need subpixel samples. The 4x4 grid gives one
+// coverage step per available alpha level without a second framebuffer.
+static float coverage(float x,float y,float r) {
+    const float d=x*x+y*y;
+    if(d<=(r-.71f)*(r-.71f) && r>=.71f) return 1;
+    if(d>=(r+.71f)*(r+.71f)) return 0;
+    int n=0;
+    for(int j=-3;j<=3;j+=2) for(int i=-3;i<=3;i+=2) {
+        float dx=x+i*.125f,dy=y+j*.125f;
+        n+=dx*dx+dy*dy<=r*r;
+    }
+    return n/16.f;
+}
+static void coverPixel(HudPixel *p,unsigned color,float amount) {
+    if(amount<=0) return;
+    if(amount>=1) *p=color;
+    else if(*p>>12) *p=mixPixel(*p,color,amount);
+    else *p=(color&4095)|((unsigned)((color>>12)*amount+.5f)<<12);
+}
+static void rounded(HudPixel *buf,int x,int y,int w,int h,int r,unsigned color) {
+    for(int j=0;j<h;j++) for(int i=0;i<w;i++) {
+        float a=i<r?r-i-.5f:i>=w-r?i-w+r+.5f:0;
+        float b=j<r?r-j-.5f:j>=h-r?j-h+r+.5f:0;
+        coverPixel(&buf[pixelIndex(x+i,y+j)],color,a && b?coverage(a,b,r):1);
+    }
+}
+static void glyphAt(HudPixel *buf,int x,int y,const uint32_t *span,unsigned color) {
+    while(*span) {
+        uint32_t v=*span++;
+        unsigned row=y+(v>>22),left=x+((v>>13)&511),len=(v>>4)&511;
+        unsigned a=v&15;
+        // Composite the antialiased glyph over the translucent black panel.
+        for(unsigned i=0;i<len;i++) {
+            HudPixel *p=&buf[pixelIndex(left+i,row)];
+            const unsigned back=*p,remain=((back>>12)*(15-a)+7)/15;
+            const unsigned alpha=a+remain;
+            unsigned pixel=alpha<<12;
+            for(int shift=0;shift<12;shift+=4)
+                pixel|=((((color>>shift)&15)*a+((back>>shift)&15)*remain+alpha/2)/alpha)<<shift;
+            *p=pixel;
+        }
+    }
+}
+static void clockText(HudPixel *buf,unsigned data,int large) {
+    unsigned sec=data%60,min=data/60%60,hr=data/3600%100;
+    unsigned digits[]={hr/10,hr%10,10,min/10,min%10,10,sec/10,sec%10};
+    int hours=large || data>=3600;
+    int stride=large?25:hours?20:25;
+    int colon=large?12:hours?9:10;
+    int pos=large?HudWidth/2-87:HudWidth-BannerWidth+(hours?143:157);
+    int center=large?174:37+bannerY();
+    for(int i=hours?0:3;i<8;i++) {
+        if(digits[i]==10) {
+            int r=2;
+            for(int s=-1;s<=1;s+=2) rounded(buf,pos+colon/2-r,center+s*(7)-r,2*r,2*r,r,0xffff);
+            pos+=colon;
+        } else {
+            int w=large?20:hours?18:20;
+            const uint32_t *span=(large?timeMask:hours?compactMask:digitMask)[digits[i]];
+            glyphAt(buf,pos+(stride-w)/2,center-w*3/4,span,0xfff);
+            pos+=stride;
+        }
+    }
+}
+static int smooth(int ms,int length) {
+    if(ms<=0) return 0;
+    if(ms>=length) return 256;
+    int t=ms*256/length;
+    return t*t*(768-2*t)/65536;
+}
+static void stroke(HudPixel *buf,int x,int y,int dx,int dy,int progress,unsigned color) {
+    // Distance to a segment with round caps. Fractional endpoints avoid
+    // snapping the check mark to integer points as it grows.
+    float vx=dx*progress/256.f,vy=dy*progress/256.f;
+    float length2=vx*vx+vy*vy;
+    for(int j=y+(dy<0?dy:0)-4;j<=y+(dy>0?dy:0)+4;j++)
+        for(int i=x+(dx<0?dx:0)-4;i<=x+(dx>0?dx:0)+4;i++) {
+            float px=i+.5f-x,py=j+.5f-y;
+            float t=length2?(px*vx+py*vy)/length2:0;
+            t=t<0?0:t>1?1:t;
+            float ex=px-t*vx,ey=py-t*vy;
+            coverPixel(&buf[pixelIndex(i,j)],color,3.5f-sqrtf(ex*ex+ey*ey));
+        }
+}
+static void pip(HudPixel *buf,float cx,float cy,float radius,float gap,float band,unsigned color) {
+    float outer=radius+gap+band;
+    for(int j=(int)(cy-outer-1);j<=cy+outer+1;j++)
+        for(int i=(int)(cx-outer-1);i<=cx+outer+1;i++) {
+            float x=i+.5f-cx,y=j+.5f-cy;
+            HudPixel *p=&buf[pixelIndex(i,j)];
+            if(band>0) {
+                float rim=coverage(x,y,outer)-coverage(x,y,radius+gap);
+                coverPixel(p,0xffff,rim);
+            }
+            coverPixel(p,color,coverage(x,y,radius));
+        }
+}
+static float ease(float t);
+static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int reveal,int inset) {
+    const int ok=state==6;
+    const float grow=ease(age/335.f);
+    const float rise=ease((age-70)/290.f);
+    // The returned disc expands in place. The white rim becomes a spinner.
+    int w=32+(int)(88*grow+.5f),h=32+(int)((59-inset)*grow+.5f);
+    rounded(buf,152-w,128-h,2*w,2*h,32-(int)(13*grow),0xe211);
+    float cy=128-41*rise,rad=22+6*grow;
+    const float dissolve=ease(age/205.f);
+    if(dissolve<1) pip(buf,152,cy,15*(1-dissolve),0,0,0xf33f);
+    const unsigned accent=state==5?mixPixel(0xffff,0xffdb,grow):ok?0xfad6:0xf33f;
+    float phase=age%800*0.00785398163f;
+    float gap=1.885f*grow*(state==5?1:1-ease(reveal/180.f));
+    float dx=cosf(phase),dy=sinf(phase);
+    float cutoff=cosf(gap*.5f);
+    float width=2+.5f*grow;
+    for(int j=(int)(cy-rad-6);j<=cy+rad+6;j++) for(int i=117;i<187;i++) {
+        float x=i+.5f-152,y=j+.5f-cy;
+        float dist=sqrtf(x*x+y*y),cov=width+.5f-fabsf(dist-rad);
+        if(cov<=0) continue;
+        float edge=dist*cutoff-(x*dx+y*dy);
+        unsigned c=gap>.01f?mixPixel(0xd655,accent,edge/(sinf(gap*.5f)+.01f)+.5f):accent;
+        HudPixel *p=&buf[pixelIndex(i,j)];
+        *p=mixPixel(*p,c,cov);
+    }
+    if(ok && reveal>110) {
+        stroke(buf,139,87,9,9,smooth(reveal-110,120),accent);
+        if(reveal>230) stroke(buf,148,96,18,-20,smooth(reveal-230,180),accent);
+    } else if(state>=7) {
+        stroke(buf,143,78,18,18,smooth(reveal,200),accent);
+        stroke(buf,161,78,-18,18,smooth(reveal,200),accent);
+    }
+    if(age<250) return;
+    const unsigned lang=hudLanguage<sizeof(hudLabels)/sizeof(*hudLabels)?hudLanguage:0;
+    const unsigned char *run=hudLabels[lang][state-5];
+    const int labelWidth=*run++,labelHeight=*run++;
+    const unsigned ink=state<=6?0xffff:accent;
+    const int labelShift=state>=7 && reveal<360?(int)(7.f*(1-reveal/360.f)*sinf(reveal*.07f)):0;
+    for(int y=0;y<labelHeight;++y) {
+        for(int x=0;x<labelWidth;) {
+            const unsigned value=*run++;
+            const int length=(value>>4)+1;
+            if(value&15) for(int j=0;j<length;++j) {
+                HudPixel *pixel=&buf[pixelIndex(152+labelShift-labelWidth/2+x+j,132-labelHeight/2+y)];
+                *pixel=mixPixel(*pixel,ink,(value&15)/15.f);
+            }
+            x+=length;
+        }
+    }
+    clockText(buf,seconds,1);
+    if(age<440) {
+        float a=ease((age-250)/190.f);
+        for(int j=118;j<190;j++) for(int i=46;i<258;i++) {
+            HudPixel *p=&buf[pixelIndex(i,j)];
+            *p=mixPixel(0xe211,*p,a);
+        }
+    }
+    if(state!=5 && reveal>1530) {
+        int fade=smooth(1800-reveal,270);
+        for(int j=37;j<219;j++) for(int i=32;i<272;i++) {
+            HudPixel *p=&buf[pixelIndex(i,j)];
+            *p=(*p&4095)|(((*p>>12)*fade/256)<<12);
+        }
+    }
+}
+// Geometry in physical VI coordinates. The layer and its local artwork move
+// together; no full-screen allocation is needed to cover the flight path.
+enum { ArrivalMs=520, ExpandStart=ArrivalMs+75, ExpandMs=320,
+       FlightEnd=ExpandStart+ExpandMs, ReturnScene=9, ReturnMs=ArrivalMs+ExpandMs };
+// Flight and expansion run on separate clocks. If the encoder is late,
+// stay at the destination until the first frame, then start opening at zero.
+typedef struct {
+    uint64_t flyAt,openAt;
+    int armed,flying,opening,parked,reverseOffset;
+} HudTransition;
+static inline int outwardAge(HudTransition *m,unsigned live,uint64_t now) {
+    // Reopening a live HUD does not replay the entrance. If no countdown
+    // was visible and we are still waiting, resume at the parked position.
+    if(!m->armed && live) return FlightEnd;
+    if(!m->armed) m->armed=m->parked=1;
+    if(!m->parked) {
+        if(!m->flying) { m->flying=1; m->flyAt=now; }
+        uint64_t travel=now-m->flyAt;
+        if(travel<ArrivalMs) return (int)travel;
+    }
+    if(!live) return ArrivalMs;
+    if(!m->opening) { m->opening=1; m->openAt=now; }
+    uint64_t opening=now-m->openAt;
+    return opening>=ExpandMs?FlightEnd:ExpandStart+(int)opening;
+}
+typedef struct { int x,y; float cx,cy; } HudPose;
+static float ease(float t) {
+    return t<=0?0:t>=1?1:t*t*(3.f-2.f*t);
+}
+static HudPose hudPose(unsigned state,int flight) {
+    if(state==ReturnScene) { state=1; flight=FlightEnd-flight; }
+    // Preserve the reverse path's end point. Only the outward white dot
+    // starts moving without the old 75 ms delay.
+    const int offset=state==4?0:FlightEnd-ReturnMs;
+    float t=(state==1 || state==4)?ease((flight-offset)/(float)ArrivalMs):0;
+    float u=t*(.65f+.35f*t),v=t*(1.57f-.57f*t);
+    const int targetX[3]={17,802,1586};
+    int dy=hudSlot>=3?1:-1;
+    float x=808+(targetX[hudSlot%3]-808)*u;
+    if(hudSlot%3==1) x+=250*t*(1-t);
+    return (HudPose){(int)(x+.5f),412+dy*(int)(382*v+.5f),
+                     152-101.5f*u,128+dy*90.5f*v};
+}
+// Analytic edge coverage on straight segments and both circular end caps.
+static void pill(HudPixel *buf,float x,float y,float r,float length,unsigned color) {
+    int left=(int)(x-r),right=(int)(x+r+length);
+    int top=(int)(y-r),bottom=(int)(y+r);
+    for(int j=top<0?0:top;j<=bottom && j<HudHeight;j++) {
+        float dy=j+.5f-y;
+        for(int i=left<0?0:left;i<=right && i<HudWidth;i++) {
+            float dx=i+.5f-x;
+            dx=dx<0?dx:dx>length?dx-length:0;
+            coverPixel(&buf[pixelIndex(i,j)],color,coverage(dx,dy,r));
+        }
+    }
+}
+static void arc(HudPixel *buf,float cx,float cy,float radius,float remaining) {
+    const float angle=6.283185307f*remaining;
+    const float ex=sinf(angle),ey=-cosf(angle),r=radius-9.f;
+    // Only sample the narrow annulus. A half-plane test avoids per-pixel atan2.
+    for(int j=(int)(cy-r-7);j<=cy+r+7;j++) {
+        const float dy=j+.5f-cy,outer=(r+6)*(r+6)-dy*dy;
+        if(outer<=0) continue;
+        float inner=(r-6)*(r-6)-dy*dy;
+        int hi=(int)(sqrtf(outer)+1),lo=inner<=0?0:(int)sqrtf(inner);
+        for(int k=lo;k<=hi;k++) for(int s=-1;s<=1;s+=2) {
+            int i=(int)cx+(s<0?-k-1:k);
+            float dx=i+.5f-cx;
+            float d=fabsf(sqrtf(dx*dx+dy*dy)-r);
+            if(d>3.5f) continue;
+            int before=dx*ey-dy*ex>=0;
+            int lit=remaining>.5f?(dx>=0 || before):(dx>=0 && before);
+            unsigned c=lit && remaining>0?0xf65f:0xd544;
+            if(d>2.5f) {
+                unsigned mixed=0,weight=(unsigned)((3.5f-d)*16);
+                for(int b=0;b<16;b+=4)
+                    mixed|=((((c>>b)&15)*weight+((0xd211>>b)&15)*(16-weight))>>4)<<b;
+                c=mixed;
+            }
+            buf[pixelIndex(i,j)]=c;
+        }
+    }
+    if(remaining>0) {
+        pill(buf,cx,cy-r,3,0,0xf65f);
+        pill(buf,cx+ex*r,cy+ey*r,3,0,0xf65f);
+    }
+}
+static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int waiting) {
+    HudPose p=hudPose(waiting?4:1,flight);
+    float shrink=ease(collapse/265.f),open=waiting?0:ease((flight-ExpandStart)/215.f);
+    float radius=111-79*shrink+5.5f*open;
+    pill(buf,p.cx,p.cy,radius,216*open,0xe211);
+    if(shrink<.88f) arc(buf,p.cx,p.cy,radius,0);
+    float dot=ease(collapse/145.f);
+    // At rest the red radius, gap and rim are 8, 2 and 2 pixels on a
+    // 720p panel. All contours share one physical centre and a single sample.
+    if(dot>0) pip(buf,p.cx,p.cy,(15-3*open)*dot,(5-2*open)*dot,
+                  (4-open)*dot,waiting?0xffff:mixPixel(0xffff,0xf33f,ease((flight-ExpandStart)/175.f)));
+    if(waiting || flight<=ExpandStart+205) return;
+    const int x=HudWidth-BannerWidth;
+    glyphAt(buf,x+66,bannerY()+22,recMask[0],0x66f);
+    clockText(buf,data,0);
+    if(flight<FlightEnd) {
+        int a=smooth(flight-ExpandStart-205,ExpandMs-205);
+        for(int j=bannerY()+20;j<bannerY()+55;j++) for(int i=x+55;i<HudWidth-10;i++) {
+            HudPixel *pixel=&buf[pixelIndex(i,j)];
+            unsigned c=*pixel;
+            if(c==0xe211) continue;
+            unsigned mixed=0;
+            for(int b=0;b<16;b+=4)
+                mixed|=((((c>>b)&15)*a+((0xe211>>b)&15)*(256-a))>>8)<<b;
+            *pixel=mixed;
+        }
+    }
+}
+static void drawInsetScene(HudPixel *buf,unsigned state,unsigned data,int age,int reveal,int inset) {
+    if(state>=11 && state<=15) {
+        int n=state-11;
+        unsigned left=data&65535,total=data>>16;
+        float amount=total?left/(1000.f*total):1;
+        pill(buf,152,128,CountRadius-inset,0,0xd211);
+        arc(buf,152,128,CountRadius-inset,amount);
+        glyphAt(buf,116+countOffset[n][0],76,countMask[n],0xfff);
+        if(left<125) {
+            int a=smooth(left,125);
+            for(int y=76;y<181;y++) for(int x=100;x<204;x++) {
+                HudPixel *p=&buf[pixelIndex(x,y)];
+                unsigned c=*p;
+                if(c==0xd211) continue;
+                unsigned m=0;
+                for(int b=0;b<16;b+=4)
+                    m|=((((c>>b)&15)*a+((0xd211>>b)&15)*(256-a))>>8)<<b;
+                *p=m;
+            }
+        }
+    } else if(state==ReturnScene) capsule(buf,data,FlightEnd-age,FlightEnd,0);
+    else if(state==1) capsule(buf,data,age,reveal,0);
+    else if(state==4) capsule(buf,0,age,reveal,1);
+    else if(state>=5 && state<=8) saveCard(buf,state,data,age,reveal,inset);
+}
+static void drawScene(HudPixel *buf,unsigned state,unsigned data,int age,int reveal) {
+    drawInsetScene(buf,state,data,age,reveal,0);
+}
+
+#ifndef OMNI_MENU_CARD
+// Apply the setting to the final image exactly once, including the
+// countdown, both flights and every frame of the save or error animation.
+static void renderHud(HudPixel *buf,unsigned styled,unsigned data,int age,int reveal) {
+    unsigned state=styled&15,percent=(styled>>4)&127;
+    memset(buf,0,HudWidth*HudHeight*sizeof(*buf));
+    if(percent>=100) return;
+    drawScene(buf,state,data,age,reveal);
+    // Expand the packed drawing palette in place. Scale the 8-bit alpha,
+    // never the RGB values, so adjacent slider positions stay distinct.
+    uint32_t alpha[16];
+    for(unsigned a=0;a<16;a++) alpha[a]=((a*17*(100-percent)+50)/100)<<24;
+    for(unsigned i=0;i<HudWidth*HudHeight;i++) {
+        unsigned c=buf[i];
+        if(c) buf[i]=alpha[c>>12]|(((c&15)|((c&240)<<4)|((c&3840)<<8))*17);
+    }
+}
+
+#endif

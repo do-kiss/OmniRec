@@ -1,0 +1,22 @@
+#pragma once
+#include "features.hpp"
+namespace omnirec {
+Info snapshot();
+uint64_t connectOverlay(uint64_t combos);
+uint32_t setBackground(uint32_t enable);
+uint32_t configure(uint64_t request);
+uint32_t liveSettings();
+uint32_t dotState();
+uint32_t menuPacket();
+uint64_t hudPacket();
+uint32_t shortcutConfig();
+void shortcutInput(bool down,bool completed);
+void openingMenu(bool opening);
+void menuFrame();
+bool indicatorRunning();
+bool menuKeys(uint32_t held);
+void dotClosed();
+void menuAction(uint32_t command);
+uint32_t controllerState();
+void saveShown();
+}

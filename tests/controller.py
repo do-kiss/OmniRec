@@ -1,0 +1,172 @@
+"""Run the controller's real menu, timing, HUD packet and acknowledgment code."""
+from pathlib import Path
+import tempfile, subprocess
+src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
+text=(src/'applet_mitm_net.cpp').read_text()
+def excerpt(start,end):
+    return text[text.index(start):text.index(end,text.index(start))]
+with tempfile.TemporaryDirectory() as d:
+    test=Path(d)/'controller.cpp'
+    test.write_text('''
+#include <atomic>
+#include <mutex>
+#include <cassert>
+#include "menu.hpp"
+#include "countdown.hpp"
+using u64=uint64_t;
+using u32=uint32_t;
+namespace omnirec {
+std::mutex mutex;
+struct Recorder { struct Sink { void status(const char* text){assert(!strcmp(text,"Ready"));} } sink; } rec;
+u64 clockMs=100;
+u64 nowMs(){return clockMs;}
+'''+excerpt('constinit std::atomic<bool> background','constinit std::atomic<u32> reservedKeys')+
+excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t scenePacket(', 'void menuFrame()')+excerpt('void shortcutInput(', '\n}\n\nnamespace ams::mitm::applet')+'''
+}
+int main(){
+    using namespace omnirec;
+    assert(controllerState()==0);
+    menuAction(1);
+    assert(!menuCommand);
+    background=true;
+    menuAction(1);
+    assert(menuCommand.exchange(0)==1 && menuUntil==450);
+    assert(controllerState()==1 && !hudPacket());
+    pending=true;
+    deadline.start(clockMs+3000);
+    assert(!countdownReady(clockMs) && deadline.until(clockMs)==3100);
+    clockMs=450;
+    const auto frame=menuPacket();
+    assert(menuVisible(clockMs) && (frame&15)==13 && ((frame>>11)&8191)==2650);
+    session=Session::Suppressed;
+    menuAction(3);
+    assert(!menuVisible(clockMs) && session==Session::Cold);
+    assert((hudPacket()&0xffffffffu)==frame && deadline.until(clockMs)==3100);
+    assert(!countdownReady(clockMs) && deadline.until(clockMs)==3100);
+    menuAction(2);
+    assert(!menuCommand && pending);
+    for(unsigned n=0;n<3;n++){
+        if(!n) assert(controllerState()==2 && (hudPacket()&15)==13);
+        reserveMenu(clockMs+1200);
+        assert(!countdownReady(clockMs) && deadline.until(clockMs)==3100);
+        assert(controllerState()==1 && !hudPacket() && (menuPacket()&15)==13-n);
+        clockMs+=1000;
+    }
+    assert(menuVisible(clockMs) && countdownReady(clockMs));
+    pending=false;
+    deadline.start(0);
+    active=true;
+    clockMs+=250;
+    assert(controllerState()==2 && (hudPacket()&15)==4);
+    clockMs+=1500;
+    assert(controllerState()==2 && (hudPacket()&15)==4);
+    current=Default|256;
+    assert(controllerState()==1 && !hudPacket());
+    current=Default;
+    dotWanted=true;
+    hudLanguage=13;
+    assert((hudPacket()&15)==1 && (hudPacket()>>56)==13);
+    menuAction(2);
+    assert(menuCommand.exchange(0)==2 && controllerState()==1 && !hudPacket());
+    active=dotWanted=false;
+    finishScene=5;
+    stopUntil=clockMs+5400;
+    assert((menuPacket()&15)==5);
+    assert(controllerState()==1 && !hudPacket());
+    // B closes the overlay before the file finishes, with no command 29.
+    clockMs+=500;
+    assert(!menuVisible(clockMs) && controllerState()==1 && !hudPacket());
+    finishScene=6;
+    assert(controllerState()==1 && !hudPacket());
+    dotClosed();
+    assert(!dotLive && controllerState()==1 && (menuPacket()&15)==6);
+    // B during the check mark must not replay the card either.
+    clockMs+=500;
+    assert(!menuVisible(clockMs) && controllerState()==1 && !hudPacket());
+    menuSave=false; // the next recording is stopped by its shortcut
+    assert(controllerState()==2 && (hudPacket()&15)==6);
+    saveShown();
+    dotClosed();
+    assert(!stopUntil && controllerState()==1);
+    menuAction(1);
+    clockMs+=2001;
+    assert(!menuVisible(clockMs)); // timeout if the overlay dies
+    for(unsigned seconds=0;seconds<=5;seconds++){
+        settings=withCountdown(Default,seconds);
+        deadline.start(0);
+        pending=true;
+        reserveMenu(clockMs+9000);
+        const auto target=clockMs+seconds*1000;
+        deadline.start(target);
+        for(;clockMs<target;clockMs+=25){
+            assert(!countdownReady(clockMs) && deadline.until(clockMs)==target);
+            const auto p=menuPacket();
+            assert((p&15)==11+(target-clockMs-1)/1000);
+            assert(((p>>11)&8191)==target-clockMs);
+            assert((p>>24)==seconds);
+            menuAction(2);
+            assert(pending && deadline.until(clockMs)==target);
+        }
+        assert(menuVisible(clockMs) && countdownReady(clockMs));
+        pending=false;
+    }
+    menuCommand=0;
+    auto begin=[&](unsigned remaining) {
+        pending=true;active=false;keyRequest=false;
+        deadline.start(clockMs+remaining);
+    };
+    auto left=[&](){return (menuPacket()>>11)&8191;};
+    auto cancelled=[&](){
+        assert(!pending && !deadline.until(clockMs) && !active && !menuCommand && !stopUntil && !menuPacket());
+    };
+    begin(1000);menuAction(5);
+    clockMs+=499;menuAction(6);
+    assert(left()==501);
+    begin(600);menuAction(5);
+    clockMs+=500;assert(left()==100);
+    clockMs+=220;assert(left()==100 && !countdownReady(clockMs));
+    menuAction(6);
+    clockMs+=99;assert(left()==1);
+    ++clockMs;assert(countdownReady(clockMs));
+    for(unsigned remaining:{500u,501u,600u,1000u,5000u}) {
+        begin(remaining);
+        menuAction(5);
+        clockMs+=799;
+        assert(!countdownReady(clockMs) && left()==(remaining==500?1:remaining-500));
+        ++clockMs;menuAction(4);cancelled();
+    }
+    // Leaving the menu releases its button. A shortcut remains independent.
+    begin(1200);menuAction(5);clockMs+=710;menuAction(3);
+    assert(((hudPacket()>>11)&8191)==700);
+    clockMs+=100;assert(left()==600);
+    for(unsigned trigger=500;trigger<=3000;trigger+=500) {
+        begin(650);
+        shortcutInput(true,false);
+        clockMs+=trigger;
+        assert(!countdownReady(clockMs) && left()==150);
+        shortcutInput(true,true);cancelled();shortcutInput(false,false);
+    }
+    begin(800);shortcutInput(true,false);clockMs+=900;
+    assert(left()==300);menuAction(3);
+    clockMs+=200;assert(controllerState()==2 && ((hudPacket()>>11)&8191)==300);
+    shortcutInput(false,false);clockMs+=175;assert(left()==125);
+    begin(2000);shortcutInput(true,false);clockMs+=710;
+    assert(left()==1500);menuAction(5);assert(left()==1500);
+    clockMs+=530;shortcutInput(false,false);assert(left()==1500);
+    clockMs+=80;menuAction(6);clockMs+=10;assert(left()==1490);
+    begin(1000);menuAction(5);clockMs+=1300;assert(!countdownReady(clockMs));
+    clockMs+=500;assert(countdownReady(clockMs)); // dead OVL
+    begin(499);shortcutInput(true,false);clockMs+=499;
+    assert(countdownReady(clockMs));
+    pending=false;active=true;
+    clockMs+=1001;shortcutInput(true,true);shortcutInput(false,false);
+    menuAction(4);
+    assert(active && !keyRequest && !menuCommand && !menuSave);
+    background=false;
+    assert(controllerState()==0);
+}
+''')
+    exe=Path(d)/'controller'
+    subprocess.run(['c++','-std=c++20','-I',src,test,'-o',exe],check=True)
+    subprocess.run([exe],check=True)
+print('500 ms pause, A and shortcut resume/cancel, overlap, expiry, late holds, HUD handoff, capsule, saving, retry, success acknowledgment and exit OK')

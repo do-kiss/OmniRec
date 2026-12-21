@@ -1,0 +1,136 @@
+"""macOS host check of the production layout code with Pillow font metrics."""
+import os, ctypes as c, json, subprocess, tempfile, math
+from functools import lru_cache
+from pathlib import Path
+from PIL import ImageFont
+root=Path(__file__).resolve().parents[1]
+languages=Path(os.environ.get('ULTRAHAND_LANG',root.parent/'Ultrahand-Overlay/lang'))
+fonts=Path('/System/Library/Fonts')
+paths={'ko':fonts/'AppleSDGothicNeo.ttc','ja':next(fonts.glob('*角* W4.ttc')),
+       'zh-cn':fonts/'Hiragino Sans GB.ttc','zh-tw':fonts/'Hiragino Sans GB.ttc'}
+tmp=tempfile.TemporaryDirectory()
+src=Path(tmp.name)/'test.cpp'
+src.write_text(r'''
+#include "layout.hpp"
+#include <cassert>
+using Measure=int(*)(const char*,int);
+struct Mock {
+    Measure measure;
+    auto getTextDimensions(const std::string& t,bool,int font) {
+        return std::pair{measure(t.c_str(),font),0};
+    }
+};
+extern "C" int check(Measure measure,int room,int a,int b,const char* l,const char* r,const char* p) {
+    Mock m{measure};
+    assert(layout::offset(100,850+520)==30);
+    int flags=0;
+    auto verify=[&](const layout::Line& f,const char* original,int font) {
+        assert(f.width+f.overflow==measure(f.text.c_str(),f.font));
+        assert(f.font>=12 && f.font<=font);
+        if(f.font<font) flags|=1;
+        assert(f.text==original);
+        if(f.overflow) {
+            flags|=2;
+            assert(layout::offset(f.overflow,0)==0);
+            assert(layout::offset(f.overflow,850+layout::scrollMs(f.overflow))==f.overflow);
+            assert(layout::offset(f.overflow,1700+layout::scrollMs(f.overflow))==0);
+        }
+    };
+    if(p) {
+        auto f=layout::footer(&m,{l,r,p},room);
+        int used=2*f.gap;
+        for(int i=0;i<3;++i) {
+            verify(f.keys[i],i==0?l:i==1?r:p,23);
+            used+=f.keys[i].width;
+        }
+        assert(used<=room && f.gap>=12);
+    } else if(r) {
+        auto pair=layout::row(&m,l,r,room,a,b);
+        verify(pair.left,l,a); verify(pair.right,r,b);
+        assert(pair.left.width+pair.right.width+12<=room);
+    } else {
+        auto line=layout::fit(&m,l,room,a,b?b:12);
+        verify(line,l,a);
+        assert(line.width<=room);
+    }
+    return flags;
+}
+''')
+lib=src.with_suffix('.dylib')
+subprocess.run(['c++','-std=c++20','-shared','-fPIC','-I',root/'overlay/source',src,'-o',lib],check=True)
+check=c.CDLL(str(lib)).check
+Measure=c.CFUNCTYPE(c.c_int,c.c_char_p,c.c_int)
+check.argtypes=[Measure,c.c_int,c.c_int,c.c_int,c.c_char_p,c.c_char_p,c.c_char_p]
+count=scaled=limited=0
+@lru_cache(None)
+def font(path,sz):return ImageFont.truetype(str(path),sz)
+@lru_cache(None)
+def width(path,s,sz):
+    # Reserve one full em per button glyph plus a margin for font differences.
+    normal=''.join(i for i in s if not 0xe000<=ord(i)<=0xf8ff)
+    return math.ceil((font(path,sz).getlength(normal)+sz*(len(s)-len(normal)))*1.08)
+@Measure
+def measure(s,sz):return width(path,s.decode(),sz)
+def test(room,a,l,b=0,r=None,p=None):
+    global count,scaled,limited
+    assert room>0
+    flags=check(measure,room,a,b,l.encode(),r and r.encode(),p and p.encode())
+    count+=1
+    scaled+=flags&1
+    if flags&2:
+        limited+=1
+
+for f in sorted((root/'lang').glob('*.json')):
+    code=f.stem
+    path=paths.get(code,fonts/'Supplemental/Arial.ttf')
+    d=json.loads(f.read_text())
+    u=json.loads((languages/f.name).read_text())
+    for k,v in d.items(): test(331,19,v.replace('{n}','9999'),19)
+    test(331,18,'OmniRec-Start-20261218-153025-End-20261218-153444-001.mkv',18)
+    test(155,23,d['Recording settings'],23)
+    test(331,17,d['Wait for recording and saving to finish'],17)
+    for k in ('Recordings','Video details','File naming','Recording settings','Record shortcut'):
+        test(181,26,d[k])
+    test(181,15,d['Duplicate part · Listed separately'])
+    test(176,20,u['SYSTEM_RAM'])
+    test(176,20,'999.9 MB '+u['FREE'])
+    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.29'))
+    test(278,19,d['Used: {n}'].replace('{n}','1999.99 GiB'))
+    test(331,19,d['Video length'],23,d['Unreadable'])
+    for v in ('Filename','Duration'):
+        test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d[v])
+    test(278,19,d['Folder: {n}'].replace('{n}','sdmc:/OmniRec/'))
+    for a in (u['OK'],d['Locked'],d['Toggle']):
+        test(388,23,'  '+u['BACK'],23,'  '+a,'  '+d['Recordings'])
+    for k in ('Filename','Duration'):
+        test(388,23,'  '+d[k],23,'  '+u['OK'],'  '+d['Home'])
+    for k in ('Countdown transparency','Badge transparency'):
+        test(280-measure(b'100%',16),16,d[k])
+    for v in ('Off','Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'):
+        test(280-measure(d[v].encode(),16),16,d['Recording badge'])
+    for k in ('Time range','Start time','End time','Video length'):
+        for j in ('Standard','Compact','Full'):test(200,20,d[k]+' · '+d[j])
+    for k in ('Start time','End time'):test(331,19,d[k],19,'2026-12-19  23:59:59')
+    test(331,44,'1234:59:59',19,'1999.99 GiB')
+    test(331,22,d["File format"],20,".mp4")
+    for k in ('High','Medium','Low'):test(331,18,d['Video format'],19,'1080p · 60 FPS · '+d[k])
+    for k in ('Split','Copy'):
+        badge=max(46,min(90,measure(d[k].encode(),15))+14)
+        for end in (d['Unknown'],'23:59:59'):
+            test(331-badge-10,17,'23:59:59 – '+end,19,'1999.99 GiB')
+    for k in d:
+        if '' in k:test(331,16,'9999/9999 · '+d['Files: {n}'].replace('{n}','999'),17,d[k])
+    for v in ('On','Off'):
+        room=372-66-measure((''+d[v]).encode(),20)+20
+        label=d['sys-module']+'0.9.29'
+        assert measure(label.encode(),23)<=room,(code,label,room)
+        test(room,23,label)
+        test(278,23,label)
+    for k in ('Countdown','Hold time'):
+        for val in ('0.5','1','1.5','2','2.5','3','4','5'):
+            test(280-measure(d['{n} s'].replace('{n}',val).encode(),16),16,d[k])
+    for k in ('Enable module' ,'After recording','Capture button'):
+        assert measure(d[k].encode(),20)<306,(code,k)
+    assert check(measure,160,19,0,('長い名前é'*40).encode(),None,None)&2
+print(f'{count} layouts, {scaled} scaled, {limited} scrolling, all bounds OK')
+assert limited>=14
