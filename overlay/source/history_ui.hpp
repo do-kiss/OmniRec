@@ -9,7 +9,7 @@ class History : public tsl::Gui {
     hist::Catalog catalog;
     Hold hold;
     DurationScan scan;
-    size_t selected=0,erased=0;
+    size_t selected=0,erased=0,scrollRow=0;
     unsigned shown=showCount;
     u64 repeatAt=0,noticeEnd=0;
     std::string notice,writer;
@@ -148,6 +148,7 @@ class History : public tsl::Gui {
     void drawPage(Renderer *r,int x,int y,int w) {
         using namespace tsl::style::color;
         const auto now=ms();
+        if(scrollRow!=selected) { scrollRow=selected; scrollStart=now; }
         const float t=hold.progress(now);
         const bool moving=hold.phase==Hold::Flying || hold.phase==Hold::Ready || hold.phase==Hold::Returning;
         const bool burst=hold.phase==Hold::Dissolving;
@@ -159,8 +160,8 @@ class History : public tsl::Gui {
             r->drawString(s,false,x+px,y+py,size,Renderer::a(c));
         };
         bool inTimeline=false;
-        auto lineAt=[&](const layout::Line& f,int px,int py,tsl::Color ink,u64 start=0) {
-            paintLine(r,f,x+px,y+py,Renderer::a(ink),start,inTimeline?y+Header+Band:y,y+Header+Timeline::Height);
+        auto lineAt=[&](const layout::Line& f,int px,int py,tsl::Color ink,u64 start=0,bool scroll=true) {
+            paintLine(r,f,x+px,y+py,Renderer::a(ink),start,inTimeline?y+Header+Band:y,y+Header+Timeline::Height,scroll);
         };
         auto bounded=[&](const std::string& s,int px,int py,int room,int font,tsl::Color color) {
             const auto f=layout::fit(r,s,room,font);
@@ -235,7 +236,7 @@ class History : public tsl::Gui {
                 continue;
             }
             const auto& name=rec.firstName();
-            lineAt(layout::fit(r,name,w-32,18,18),15,top+59,ColorText,scrollStart);
+            lineAt(layout::fit(r,name,w-32,18,18),15,top+59,ColorText,scrollStart,i==selected);
         }
         r->disableScissoring();
         inTimeline=false;

@@ -22,6 +22,8 @@ namespace ams::mitm::applet {
     extern std::atomic<u32>  g_audio_state;     /* 0 idle, 1 running, 2 grc:d unavailable, 3 start failed */
 
     void StartAudio();
+    void WakeGameAudio();
+    extern std::atomic<u64> g_audio_present_pid;
 
     /* copies up to max bytes of queued PCM (whole 4-byte frames) into dst */
     /* v0.7.13: the ring (AudioRingBytes) is the stream's memory - the capture

@@ -1,6 +1,7 @@
 // OmniRec, GPL-2.0. Replace Frame Tap's network transport in the build copy.
 // No listener, beacon or socket. One producer, synchronous buffered SD output.
 #include "applet_mitm_net.hpp"
+#include "applet_mitm_audio.hpp"
 #include "applet_mitm_log.hpp"
 #include "applet_mitm_nv.hpp"
 #include "control.h"
@@ -153,6 +154,7 @@ using Sink=ams::mitm::applet::Storage;
 namespace ams::mitm::applet {
 namespace {
 constinit nxrec::Recorder rec{};
+constinit std::atomic<u64> audioSession{0};
 constinit os::SdkMutex mutex;
 constinit std::atomic<bool> background{false};
 constinit std::atomic<u32> menuCommand{0};
@@ -420,7 +422,10 @@ void poll(void *) {
             stopUntil=0;
             menuSave=false;
             deadline.start(nowMs()+omnirec::countdown(settings.load())*1000);
+            const bool sound=!(settings.load()&8);
+            if(sound) ++audioSession;
             pending=true;
+            if(sound) WakeGameAudio();
 
             rec.sink.status("Preparing");
         }
@@ -469,6 +474,10 @@ void StartNet() {
     NoteThread(&thread);
 }
 bool NetClientPresent() { return active.load(); }
+u64 GameAudioSession() {
+    if(!pending.load() && !active.load()) return 0;
+    return settings.load()&8 ? 0 : audioSession.load();
+}
 u32 NetIp() { return 0; }
 bool NetSendBuffer(const void *data,size_t len) {
     std::scoped_lock lk(mutex);

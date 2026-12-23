@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 py=${PYTHON:-python3}
 "$py" test.py
 "$py" gap.py
+"$py" audio_fallback.py
 c++ -O2 -std=c++20 -I../stratosphere/sys-omnirec/source -I../overlay/source test_features.cpp -o test_features
 ./test_features
 "$py" storage.py

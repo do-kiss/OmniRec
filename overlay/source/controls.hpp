@@ -5,14 +5,14 @@ static int shake(u64 elapsed) {
     return elapsed<360?int(7.f*(1-elapsed/360.f)*std::sin(elapsed*.07f)):0;
 }
 static void paintLine(Renderer* r,const layout::Line& f,int x,int y,tsl::Color color,
-                      u64 since=0,int top=97,int bottom=647) {
+                      u64 since=0,int top=97,int bottom=647,bool scroll=true) {
     if(f.width<=0) return;
     if(f.overflow) {
         top=std::max(top,y-f.font-6);
         bottom=std::min(bottom,y+10);
         if(bottom<=top) return;
         r->enableScissoring(x,top,f.width,bottom-top);
-        x-=layout::offset(f.overflow,uiTime()-since);
+        if(scroll) x-=layout::offset(f.overflow,uiTime()-since);
     }
     r->drawString(f.text,false,x,y,f.font,color);
     if(f.overflow) r->disableScissoring();
@@ -56,7 +56,7 @@ public:
 
 // Ultrahand normally scrolls only the focused label. Preserve its original
 // value, radio controls and interaction, and give long titles a local viewport.
-template<class Base>
+template<class Base,bool FocusOnly=false>
 class AutoRow : public Base {
     u64 since=0;
     std::string last;
@@ -69,7 +69,9 @@ public:
             since=0;
             return Base::draw(r);
         }
-        if(!since || last!=title) { last=title; since=uiTime(); }
+        const bool scroll=!FocusOnly || this->m_focused;
+        if(!scroll) since=0;
+        else if(!since || last!=title) { last=title; since=uiTime(); }
         std::string saved;
         saved.swap(title);
         this->m_maxWidth=0;
@@ -79,7 +81,7 @@ public:
         const auto ink=this->m_flags.m_hasCustomTextColor?this->m_customTextColor:
             this->m_focused && ult::useSelectionText?tsl::selectedTextColor:tsl::defaultTextColor;
         paintLine(r,layout::fit(r,title,room,23,23),this->getX()+19,
-            r->getVerticalCenterBaseline(this->getY(),this->m_listItemHeight,23),ink,since);
+            r->getVerticalCenterBaseline(this->getY(),this->m_listItemHeight,23),ink,since,97,647,scroll);
     }
 };
 // Keep Ultrahand's slider geometry, selection and value rendering.

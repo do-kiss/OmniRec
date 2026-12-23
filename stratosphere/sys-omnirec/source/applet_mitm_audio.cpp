@@ -1,3 +1,5 @@
+#include "audio_fallback.hpp"
+#include "applet_mitm_net.hpp"
 #include "dock_audio_mix.hpp"
 #include "applet_mitm_audio.hpp"
 #include "audio_downmix.hpp"
@@ -10,6 +12,7 @@
 
 namespace ams::mitm::applet {
 
+    constinit std::atomic<u64> g_audio_present_pid{0};
     constinit std::atomic<bool> g_audio_enabled{false};
     constinit std::atomic<bool> g_audio_active{false};
     constinit std::atomic<u32> g_stream_volume{100};
@@ -40,7 +43,7 @@ namespace ams::mitm::applet {
         /* v0.7.17: two producers now (grc:d, the final output recorder), one at a time */
         constinit std::atomic_flag g_push_lock = ATOMIC_FLAG_INIT;
         constinit std::atomic<u64> g_grc_data_ns{0};      /* grc:d's last sound */
-        constinit std::atomic<bool> g_rec_running{false};  /* the recorder below feeds the ring */
+        constinit os::EventType g_game_wake;
         constinit std::atomic<u64> g_rec_sound_ns{0};     /* v0.7.17: the recorder's last non-silent buffer */
         constinit std::atomic<u64> g_audout_ns{0};        /* v0.7.17: audout PCM last went into the ring */
         constinit std::atomic<bool> g_home_running{false}; /* v0.7.22: the HOME menu's recorder has the ring */
@@ -56,13 +59,16 @@ namespace ams::mitm::applet {
         u64 g_mix_generation=1;
         bool g_last_was_audout=false; // all four fields under RingLock
 
-        void Push(const u8 *p, size_t n) {
+        void Push(const u8 *p, size_t n, bool fallback=false) {
             while (g_push_lock.test_and_set(std::memory_order_acquire)) { os::SleepThread(TimeSpan::FromMicroSeconds(50)); }
             ON_SCOPE_EXIT { g_push_lock.clear(std::memory_order_release); };
             g_ring_users.fetch_add(1);
             ON_SCOPE_EXIT { g_ring_users.fetch_sub(1); };
             u8 *const ring = g_ring.load();
             if (ring == nullptr) { return; }
+            // A native packet may have arrived while audrec waited for the ring.
+            if (fallback && (g_home_running.load() ||
+                omnirec::audio::nativeReady(armTicksToNs(armGetSystemTick()),g_grc_data_ns.load()))) return;
             size_t head = g_head.load(std::memory_order_relaxed);
             const size_t tail = g_tail.load(std::memory_order_acquire);
             if (n > RingSize - 4) { return; }
@@ -163,7 +169,7 @@ namespace ams::mitm::applet {
                 /* read continuously (so a stream starts with current sound);
                  * keep it only while a stream runs */
                 if (n != 0) { g_grc_data_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed); }
-                if (g_audio_active.load(std::memory_order_relaxed) && n != 0 && !g_rec_running.load(std::memory_order_relaxed) && !g_home_running.load(std::memory_order_relaxed)) { Push(g_chunk, n & ~3u); }
+                if (g_audio_active.load(std::memory_order_relaxed) && n != 0 && !g_home_running.load(std::memory_order_relaxed)) { Push(g_chunk, n & ~3u); }
             }
         }
 
@@ -175,9 +181,8 @@ namespace ams::mitm::applet {
          * application mix whatever the game set up - sound2/v0.7.2 found it
          * recording games at 48 kHz stereo s16 in real time (only a game
          * that blocks recording, Smash, was silent in it; the HOME menu is
-         * exact zeros). So: a game runs and grc:d has had nothing for 3 s -
-         * record its mix here instead, until grc:d has sound again or the
-         * game goes. The layout is sound2's, which worked. */
+         * exact zeros). Warm up only for a requested recording while the
+         * game draws and native PCM is absent. HOME has its own recorder. */
         constexpr size_t RecCount = 4;
         constexpr size_t RecSize  = 0x1000;   /* 1024 frames, ~21 ms - grc:d's chunk */
         alignas(0x1000) constinit u8 g_rec_bufs[RecCount][RecSize];
@@ -321,58 +326,57 @@ namespace ams::mitm::applet {
             serviceClose(srv);
         }
 
+        bool GameWanted(u64 session,u64 app) {
+            if (!session || GameAudioSession()!=session || !g_audio_enabled.load() ||
+                !g_app_tid.load() || g_app_excluded.load() || g_app_pid.load()!=app) return false;
+            return omnirec::audio::eligible(armTicksToNs(armGetSystemTick()),app,g_audio_present_pid.load(),
+                armTicksToNs(g_app_present_tick.load()),g_grc_data_ns.load(),
+                g_ui_session_active.load() || g_home_running.load());
+        }
+
         void RecThread(void *) {
-            u64 app_seen = 0, app_since = 0;
-            u32 failures = 0;
+            omnirec::audio::Retry retry;
             for (;;) {
-                os::SleepThread(TimeSpan::FromMilliSeconds(500));
-                const u64 app = g_app_pid.load(std::memory_order_relaxed);
-                const u64 now = armTicksToNs(armGetSystemTick());
-                if (app != app_seen) { app_seen = app; app_since = now; failures = 0; }
-                if (!g_audio_enabled.load(std::memory_order_relaxed) || app == 0 || failures >= 3) { continue; }
-                /* grc:d has the game's sound (or it just started): nothing to do */
-                const u64 grc = g_grc_data_ns.load(std::memory_order_relaxed);
-                /* a homebrew (vi:m) after 3 s; anything else after 15 s - a
-                 * retail game's recording starts with its first scene (Super
-                 * Mario 3D All-Stars: 9 s after launch) */
-                const bool hb = g_vim_program.load(std::memory_order_relaxed) == g_app_tid.load(std::memory_order_relaxed);
-                const u64 wait = hb ? UINT64_C(3000000000) : UINT64_C(15000000000);
-                if (now - app_since < wait || (grc != 0 && now - grc < wait)) { continue; }
-                /* v0.7.16 review: homebrew only, and only while it draws. A retail
-                 * game has grc:d - it is silent there only while suspended behind
-                 * the HOME menu (the recorder opened then, recorded silence for a
-                 * minute and set Mario Kart's record volume from 0 to full;
-                 * logs/v0716-pr38test2) or when it blocks recording, which the
-                 * recorder hears as silence too. */
-                /* v0.7.20 (#20): a retail game too, but only while it streams -
-                 * Super Mario Odyssey gave grc:d no sound on firmware 23.0.1
-                 * even with the dvr-patches. Raising its record volume (below)
-                 * is what makes a game that blocks recording audible here, as
-                 * it did for PokeMMO; "only while it draws" keeps the
-                 * suspended-game case above out. */
-                if (g_app_tid.load(std::memory_order_relaxed) == 0) { continue; }
-                if (!hb && !g_audio_active.load(std::memory_order_relaxed)) { continue; }
-                {
-                    const u64 lp = g_app_present_tick.load(std::memory_order_relaxed);
-                    if (lp == 0 || now - armTicksToNs(lp) > UINT64_C(1000000000)) { continue; }
-                }
+                // Sleep indefinitely when idle. A countdown (including zero) or a new
+                // capture ring wakes the worker independently of the native reader.
+                if (!GameAudioSession()) os::WaitEvent(std::addressof(g_game_wake));
+                else os::TimedWaitEvent(std::addressof(g_game_wake),TimeSpan::FromMilliSeconds(25));
+                const u64 session=GameAudioSession(), app=g_app_pid.load();
+                if (!retry.ready(session,app,armTicksToNs(armGetSystemTick())) ||
+                    !GameWanted(session,app) || SwitchUOpen()) continue;
 
                 ::Service srv = {};
                 ::Event ev = {};
-                if (!RecOpen(&srv, &ev, GameRec, 0)) { ++failures; os::SleepThread(TimeSpan::FromSeconds(5)); continue; }
-                LogLine("audio: grc:d has no sound for this game (pid %llu) - recording its mix through the final output recorder", static_cast<unsigned long long>(app));
-                RecVolume(app);
-                g_rec_running.store(true, std::memory_order_relaxed);
+                if (!RecOpen(&srv, &ev, GameRec, 0)) {
+                    retry.failed(armTicksToNs(armGetSystemTick()));
+                    continue;
+                }
+                LogLine("audio: game mix opened for pid %llu (%s)",static_cast<unsigned long long>(app),
+                        g_audio_active.load()?"live":"warming up");
+                bool volumeChecked=false;
+                unsigned timeouts=0;
                 g_audio_state.store(1, std::memory_order_relaxed);
                 u64 bytes = 0;
                 u32 peak = 0, windows = 0;
                 u64 win_t0 = armTicksToNs(armGetSystemTick());
-                for (;;) {
-                    if (g_app_pid.load(std::memory_order_relaxed) != app || !g_audio_enabled.load(std::memory_order_relaxed)) { break; }
-                    const u64 g = g_grc_data_ns.load(std::memory_order_relaxed);
-                    if (g != 0 && g > app_since && armTicksToNs(armGetSystemTick()) - g < UINT64_C(500000000)) { LogLine("audio: grc:d has sound again - the recorder stops"); break; }
-                    if (R_FAILED(eventWait(&ev, 200000000))) { continue; }
+                while (GameWanted(session,app)) {
+                    // During countdown, drain and recycle buffers without publishing PCM
+                    // or changing the game's record volume. Drop the transition batch too.
+                    const bool live=g_audio_active.load();
+                    if (live && !volumeChecked) {
+                        if (SwitchUOpen() || !GameWanted(session,app)) break;
+                        RecVolume(app);
+                        volumeChecked=true;
+                    }
+                    if (R_FAILED(eventWait(&ev, 50000000))) {
+                        if (++timeouts<6) continue;
+                        retry.failed(armTicksToNs(armGetSystemTick()));
+                        break;
+                    }
+                    timeouts=0;
+                    if (!GameWanted(session,app)) break;
                     const bool ok = RecRelease(&srv, GameRec, [&](const u8 *pcm, size_t n) {
+                        if (!live || !g_audio_active.load() || session!=GameAudioSession()) return;
                         if (windows < 6) { const u32 p = Peak(pcm, n); if (p > peak) { peak = p; } }
                         bytes += n;
                         {
@@ -381,10 +385,11 @@ namespace ams::mitm::applet {
                         }
                         /* the game's audout PCM has the ring (the recorder hears nothing of it);
                          * v0.7.22: so has the HOME menu's recorder while the HOME menu streams */
-                        const bool audout = armTicksToNs(armGetSystemTick()) - g_audout_ns.load(std::memory_order_relaxed) < UINT64_C(500000000);
-                        if (g_audio_active.load(std::memory_order_relaxed) && !audout && !g_home_running.load(std::memory_order_relaxed)) { Push(pcm, n & ~static_cast<size_t>(3)); }
+                        const bool audout=omnirec::audio::recent(armTicksToNs(armGetSystemTick()),g_audout_ns.load(),60000000);
+                        if (!audout) Push(pcm,n & ~static_cast<size_t>(3),true);
                     });
-                    if (!ok) { ++failures; break; }
+                    if (!ok) { retry.failed(armTicksToNs(armGetSystemTick())); break; }
+                    if (bytes>=48000*4) retry.failures=0;
                     /* the first minute, every 10 s: is there any sound in it (a
                      * game that blocks recording is silent; a title screen may be too) */
                     if (windows < 6 && armTicksToNs(armGetSystemTick()) - win_t0 >= UINT64_C(10000000000)) {
@@ -395,7 +400,7 @@ namespace ams::mitm::applet {
                         win_t0 = armTicksToNs(armGetSystemTick());
                     }
                 }
-                g_rec_running.store(false, std::memory_order_relaxed);
+                g_rec_sound_ns.store(0);
                 RecClose(&srv, &ev);
                 LogLine("audio: final output recorder closed after %llu KB", static_cast<unsigned long long>(bytes >> 10));
             }
@@ -508,7 +513,10 @@ namespace ams::mitm::applet {
 
     }
 
+    void WakeGameAudio() { os::SignalEvent(std::addressof(g_game_wake)); }
+
     void StartAudio() {
+        os::InitializeEvent(std::addressof(g_game_wake),false,os::EventClearMode_AutoClear);
         /* v0.7.24 (#95): the sound threads run with the server threads, above
          * the file system's - at the base priority, a game loading assets kept
          * them off core 3 long enough for the final output recorder's four
@@ -539,7 +547,10 @@ namespace ams::mitm::applet {
 
     void AudioAttachRing(u8 *ring) {
         AudioFlush();
+        g_audout_ns.store(0);
+        g_rec_sound_ns.store(0);
         g_ring.store(ring);
+        WakeGameAudio();
     }
 
     void AudioDetachRing() {
@@ -571,9 +582,9 @@ namespace ams::mitm::applet {
         if (!g_audio_active.load(std::memory_order_relaxed) || g_home_running.load(std::memory_order_relaxed)) { return false; }
         const u64 now = armTicksToNs(armGetSystemTick());
         const u64 grc = g_grc_data_ns.load(std::memory_order_relaxed);
-        if (grc != 0 && now - grc < UINT64_C(3000000000)) { return false; }
+        if (omnirec::audio::nativeReady(now,grc)) { return false; }
         const u64 rec = g_rec_sound_ns.load(std::memory_order_relaxed);
-        if (rec != 0 && now - rec < UINT64_C(2000000000)) { return false; }
+        if (omnirec::audio::recent(now,rec,160000000)) { return false; }
         return true;
     }
 

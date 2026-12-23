@@ -34,6 +34,7 @@ namespace ams::mitm::applet {
 
     /* a viewer is connected over the network */
     bool NetClientPresent();
+    u64 GameAudioSession();
 
     /* the console's IP (0 = offline), for the log / status */
     u32 NetIp();

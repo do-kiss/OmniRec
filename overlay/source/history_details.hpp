@@ -88,7 +88,7 @@ public:
         list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),multi?244:197);
         list->addItem(new Heading(multi?tr("Segment files"):tr("Filename")));
         // ListItem reserves the value column and clips its focused marquee.
-        for(const auto& f:entry.parts) list->addItem(new AutoRow<Item>(f.name,multi?sizeText(f.bytes):""));
+        for(const auto& f:entry.parts) list->addItem(new AutoRow<Item,true>(f.name,multi?sizeText(f.bytes):""));
         frame->setContent(list);
         return frame;
     }
