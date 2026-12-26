@@ -1,0 +1,101 @@
+<p align="center"><img src="overlay/icon.jpg" width="88" alt="OmniRec"></p>
+<h1 align="center">OmniRec</h1>
+<p align="center">Record anywhere on Nintendo Switch, with no fixed time limit.<br>Hold Capture to start recording directly to your SD card.</p>
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/do-kiss/OmniRec/releases">Download</a> · <a href="BUILD.md">Build and test</a> · <a href="https://github.com/do-kiss/OmniRec/issues">Report an issue</a></p>
+
+<p align="center"><a href="assets/readme/demo.gif"><img src="assets/readme/demo.gif" width="720" alt="OmniRec on Switch, opening Recordings from the main screen and holding ZR to delete a recording"></a></p>
+
+OmniRec is a screen recorder for Atmosphère and Ultrahand. Hold Capture to start recording, then hold it again to stop and save. Close the menu and a small timer stays on screen. By default, the timer stays out of your video. No PC or capture card is required.
+
+## Record your first clip
+
+1. Set up [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). Check compatibility on the [Releases page](https://github.com/do-kiss/OmniRec/releases), download the matching package and merge its `atmosphere`, `switch` and `config` folders into the root of your SD card.
+2. Start the console and open **OmniRec** in Ultrahand. If **sys-module** is off, select it and press **A**. Press **Y** to toggle auto-start independently. New installations have auto-start enabled.
+3. Select **Start recording** and **hold A for 0.8 seconds**. After the default three-second countdown, watch for the timer to start. The shortcut works anywhere, including games, HOME and system menus. **Hold Capture for 1.5 seconds** to start recording without opening OmniRec.
+4. Hold Capture or the recording button again and wait for **Saved**. Press **→** on the main screen to open **Recordings**.
+
+## Choose what appears in your video
+
+Open **Recording settings → Visibility**. Each switch controls the saved video independently of what you see on screen. For example, when recording a tutorial, you can show viewers the OmniRec menu while keeping the timer to yourself.
+
+| On-screen element | Recorded by default |
+| --- | --- |
+| Ultrahand and other overlays | Yes, with one shared switch |
+| OmniRec menu | Yes |
+| Recording badge | No |
+| Volume bar, Quick settings and Power menu | Yes, with a separate switch for each |
+
+<p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="Five of the six visibility switches are on"></a></p>
+
+To change what you see while recording, go to **Recording settings → Indicators**. Set a countdown of one to five seconds or turn it off. Place the timer at the left, center or right of either the top or bottom edge, or hide it. The timer and countdown have separate transparency controls. Closing the menu during a countdown lets it continue on screen.
+
+<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="Countdown, badge position and transparency controls"></a></p>
+
+## Capture button and shortcuts
+
+<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="Shortcut settings with a 1.5-second hold and a 180 ms double-tap interval"></a></p>
+
+| Default input | Action |
+| --- | --- |
+| Tap Capture | Take a system screenshot |
+| Double-tap Capture | Save a system replay in supported games |
+| Hold Capture for 1.5 seconds | Start recording or stop and save |
+| Release and hold again during the countdown | Pause after 0.5 seconds. Keep holding to cancel or release early to resume |
+
+Under **Recording settings → Shortcut**, select a button combination or move the hold-time slider all the way left to disable the shortcut. When using Capture, you can choose a double tap, a triple tap or no replay action. The tap interval defaults to **180 ms** and ranges from 100 to 400 ms. A longer interval delays single-tap screenshots.
+
+> **Restore the Capture button before uninstalling.** While the module is running with Capture as its shortcut, OmniRec temporarily disables the system mapping and reads the button directly. If the console reports a mapping change, keep the mapping to continue using OmniRec. Before uninstalling, connect your controllers, switch to a button combination or turn off the module, then check that Capture works normally.
+
+## Picture, sound and filenames
+
+<p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="High quality with 1080p and 60 FPS limits and audio enabled"></a></p>
+
+- **Video** uses hardware H.264 encoding with three quality levels. Choose a resolution limit of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
+- **Audio and format** options include MKV by default and fragmented MP4. Audio is optional and uses 48 kHz stereo PCM. If your player cannot play PCM audio in MP4, try MKV.
+
+<p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="Filename preview, time options, naming formats and prefix switch"></a></p>
+
+- **Filenames** can use the start time, end time, duration or both timestamps. Preview the Standard, Compact and Full formats and toggle the OmniRec prefix. A typical filename is `OmniRec-Start-20261227-012752.mkv`.
+- **Automatic splitting** keeps a session together across files. When you switch to HOME, OmniRec waits for a keyframe and continues in the same file if the encoding parameters match. A change in parameters or a file reaching about 3 GiB can start another part. Only split recordings get part numbers.
+
+## Find and delete recordings
+
+Press **→** on the main screen to open **Recordings** and **←** to return. The list groups sessions by start date and shows all parts of a session as one entry. Embedded IDs keep the parts together even if you rename them in the same folder. You can manage older videos while recording. The current session stays hidden until it ends.
+
+| Input | Action |
+| --- | --- |
+| **ZL** | Switch between duration and filename. Split recordings show the first filename |
+| **A** | View timestamps, duration, size and individual files |
+| **Hold ZR for 0.8 seconds** | Move the selected recording toward the bin. Release ZR before confirming to cancel |
+| **Keep holding ZR and press A** | Permanently delete the recording and all its parts |
+
+## Files and troubleshooting
+
+| SD card path | Contents |
+| --- | --- |
+| `/OmniRec/` | MKV or MP4 recordings |
+| `/config/OmniRec/config.ini` | Recording, shortcut, indicator, naming and list preferences |
+| `/config/OmniRec/lang/` | 14 languages, selected according to Ultrahand’s language |
+| `/config/OmniRec/log/` | Optional logs named by the local start time of each module session |
+
+<details>
+<summary><b>The module cannot start, or free memory does not recover immediately</b></summary>
+
+OmniRec and Switch Frame Tap use the same capture service. Run only one at a time and disable auto-start for the other.
+
+The header shows free system memory. When you turn the module off, a game or system process may still have an open connection. The core continues forwarding requests until those connections close. Save your progress and close the game to release its connections.
+
+</details>
+
+<details>
+<summary><b>Collect logs and report a problem</b></summary>
+
+Logging is off by default. Enable **Recording settings → Debug → Log** and reproduce the issue. When [filing a report](https://github.com/do-kiss/OmniRec/issues), include your firmware, Atmosphère, Ultrahand and OmniRec versions, recording settings and steps to reproduce the problem. Remove personal information before sharing logs.
+
+</details>
+
+## Credits
+
+**dokiss / 忘忧** · [GNU GPL v2](LICENSE) · [Build and test](BUILD.md)
+
+The capture core and memory helper are adapted from Tomas Uribe’s [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap). The overlay uses [libultrahand](https://github.com/ppkantorski/libultrahand) and adapts module controls and memory reporting from [ovl-sysmodules](https://github.com/ppkantorski/ovl-sysmodules). See [NOTICE](NOTICE) for additional credits and licensing details.

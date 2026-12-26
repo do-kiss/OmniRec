@@ -1,0 +1,101 @@
+<p align="center"><img src="overlay/icon.jpg" width="88" alt="OmniRec"></p>
+<h1 align="center">OmniRec</h1>
+<p align="center">Nintendo Switch 全场景录屏，无固定时长限制。<br>长按截图键开始录制，视频直接保存到 SD 卡。</p>
+<p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="https://github.com/do-kiss/OmniRec/releases">下载与更新</a> · <a href="BUILD.md">构建与测试</a> · <a href="https://github.com/do-kiss/OmniRec/issues">反馈问题</a></p>
+
+<p align="center"><a href="assets/readme/demo.gif"><img src="assets/readme/demo.gif" width="720" alt="OmniRec 实机演示，从录制首页切换到录制记录，长按 ZR 并确认删除录像"></a></p>
+
+OmniRec 是一款运行在 Atmosphère 和 Ultrahand 上的本地录屏插件。长按截图键开始录制，再次长按停止并保存。录制时可以收起菜单，在屏幕角落查看计时，成片默认不显示计时胶囊。全程无需电脑或采集卡。
+
+## 第一次录制
+
+1. 确认主机已安装 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 [Releases](https://github.com/do-kiss/OmniRec/releases) 查看系统兼容性并下载适配的安装包，将其中的 `atmosphere`、`switch` 和 `config` 合并到 SD 卡根目录。
+2. 启动主机，在 Ultrahand 中打开 **OmniRec**。如果「后台模块」显示关闭，选中后按 **A** 启动。按 **Y** 可单独切换开机自启，安装包默认开启。
+3. 在首页选中「开始录制」，**长按 A 0.8 秒**。默认倒计时 3 秒，等计时开始后就可以收起菜单。快捷键在游戏、HOME 菜单和其他系统界面均可使用。无需打开 OmniRec，直接**长按截图键 1.5 秒**即可开始录制。
+4. 再次长按截图键或首页录制按钮，等到出现「已保存」。在首页按 **→** 查看录制记录。视频保存在 **`sdmc:/OmniRec/`**。
+
+## 决定哪些内容入镜
+
+在「录制设置 → 录制内容可见性」中，六个开关只影响成片。比如做插件教程时，可以让观众看到 OmniRec 的操作过程，同时把计时胶囊留在自己的屏幕上。
+
+| 屏幕上的内容 | 默认是否录入 |
+| --- | --- |
+| Ultrahand 与其他叠加层 | 开启，共用一个开关 |
+| OmniRec 界面 | 开启 |
+| 录制胶囊 | 关闭 |
+| 音量条、快捷设置、电源菜单 | 开启，三项可分别设置 |
+
+<p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="六项可见性开关，默认开启五项"></a></p>
+
+要调整自己看到的提示，打开「录制设置 → 录制状态提示」。倒计时可设为 1–5 秒或关闭。胶囊可放在顶部或底部的左、中、右六个位置，也可关闭。两者的透明度单独设置。倒计时期间收起菜单，屏幕上的悬浮提示会接着倒数。
+
+<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="倒计时、胶囊位置及两项透明度设置"></a></p>
+
+## 截图键与快捷键
+
+<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="快捷键设置，长按触发时长为 1.5 秒，双击间隔为 180 毫秒"></a></p>
+
+| 默认操作 | 效果 |
+| --- | --- |
+| 单击截图键 | 保存系统截图 |
+| 双击截图键 | 保存系统回放，需要游戏支持 |
+| 长按截图键 1.5 秒 | 开始录制，或停止并保存 |
+| 倒计时中松开后再次长按 | 按住 0.5 秒后暂停倒计时。继续按满触发时长即取消，提前松开则继续倒数 |
+
+在「录制设置 → 快捷键」中可改用组合键，或将长按时长调到最左端关闭快捷键。选用截图键时，保存回放可设为双击、三击或禁用。连击间隔默认 **180 ms**，可在 100–400 ms 之间调整。间隔越长，单击截图的等待时间也越长。
+
+> **卸载前请先恢复截图键。** 使用截图键作为快捷键时，后台会临时把系统按键映射设为“无效”，再由 OmniRec 识别按键。若系统提示按键分配改变，继续使用时请保留当前映射。卸载前请连接手柄，改用组合键或关闭后台模块，确认截图键已恢复后再移除插件。
+
+## 画质、格式与文件名
+
+<p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="高画质、1080p、60 FPS 上限及音频开关"></a></p>
+
+- **画面**　使用硬件 H.264 编码，提供三档画质。分辨率上限可选 720p 或 1080p，帧率上限可选 30 或 60 FPS。实际规格取决于画面来源和可用资源。
+- **声音与容器**　默认保存为 MKV，也可选择分片 MP4。开启音频后录制 48 kHz 双声道 PCM。部分播放器不支持 MP4 中的 PCM 音轨，遇到无声问题可改用 MKV。
+
+<p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="文件名预览、命名依据、格式与前缀开关"></a></p>
+
+- **文件名**　可按开始时间、结束时间、视频时长或起止时间命名。标准、简洁、完整三种格式均可预览，OmniRec 前缀可关闭。例如 `OmniRec-Start-20261227-012752.mkv`。
+- **自动分段**　切回 HOME 时，录制会等待新画面的关键帧。编码参数兼容时继续写入同一文件，参数变化或单个文件达到约 3 GiB 时会分段。只有实际分段后才添加序号。
+
+## 查找与删除录像
+
+在首页按 **→** 进入「录制记录」，按 **←** 返回。列表按开始日期分组，同一次录制的多个文件合成一条记录。OmniRec 读取文件内部标识，在原目录中改名也能识别。录制期间仍可管理以前的录像，当前录制的分段暂时隐藏。
+
+| 按键 | 操作 |
+| --- | --- |
+| **ZL** | 在时长和文件名之间切换。分段录像显示第一个文件名 |
+| **A** | 查看起止时间、时长、大小及各分段文件 |
+| **长按 ZR 0.8 秒** | 将选中的录像移向垃圾桶。确认前松开 ZR 即取消 |
+| **保持 ZR，按 A** | 永久删除整条录像，包括所有分段 |
+
+## 文件位置与排查
+
+| SD 卡路径 | 内容 |
+| --- | --- |
+| `/OmniRec/` | MKV 或 MP4 录像 |
+| `/config/OmniRec/config.ini` | 录制、快捷键、提示、命名与列表偏好 |
+| `/config/OmniRec/lang/` | 14 种语言，跟随 Ultrahand |
+| `/config/OmniRec/log/` | 可选运行日志，每次启动模块按本地时间单独命名 |
+
+<details>
+<summary><b>后台无法启动，或关闭后内存没有立即恢复</b></summary>
+
+OmniRec 与 Switch Frame Tap 使用同一采集服务，请只运行其中一套，并关闭另一套的自启动。
+
+标题栏显示系统内存池的剩余容量。关闭后台时，已有游戏或系统连接可能仍在使用采集服务。核心会继续转发请求，等连接释放后再退出。可先保存游戏进度并正常关闭游戏。
+
+</details>
+
+<details>
+<summary><b>如何记录并反馈问题</b></summary>
+
+运行日志默认关闭。在「录制设置 → 调试 → 运行日志」开启后复现问题。提交 [Issue](https://github.com/do-kiss/OmniRec/issues) 时，请附上系统、Atmosphère、Ultrahand 和 OmniRec 版本，注明录制规格、使用场景与复现步骤。分享日志前请移除个人信息。
+
+</details>
+
+## 作者与致谢
+
+**忘忧 / dokiss** · [GNU GPL v2](LICENSE) · [构建与测试](BUILD.md)
+
+采集核心及内存辅助代码改编自 Tomas Uribe 的 [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap)。界面使用 [libultrahand](https://github.com/ppkantorski/libultrahand)，后台开关和内存显示参考并改编自 [ovl-sysmodules](https://github.com/ppkantorski/ovl-sysmodules)。更多来源与许可见 [NOTICE](NOTICE)。
