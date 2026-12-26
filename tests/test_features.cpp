@@ -60,7 +60,8 @@ void controls() {
     }
     assert(combo("ZL + ZR + DDOWN")==UltraDefault);
     assert(combo("L+R+ddown")==masks[2] && !combo("L+unknown"));
-    assert(effective(Default,UltraDefault)==withMode(Default,2));
+    assert(modeOf(effective(Default,UltraDefault))==Capture);
+    assert(effective(withMode(Default,1),UltraDefault)==withMode(Default,2));
     assert(effective(Default,masks[2])==Default);
     for(unsigned n=0;n<=Capture;n++) {
         const auto config=effective(0x18d|(n<<4),UltraDefault);
@@ -109,7 +110,7 @@ void controls() {
             if(n==j && n!=Capture) assert(picked!=j);
         }
     }
-    assert(modeOf(effective(Default,UltraDefault,blockedBy(masks[2])))==3);
+    assert(modeOf(effective(withMode(Default,1),UltraDefault,blockedBy(masks[2])))==3);
     assert(modeOf(effective(Default,UltraDefault,~1u))==0);
     assert(conflicts(12,masks[2]) && conflicts(2,masks[12]));
     static_assert(holdMs(Default)==1500);

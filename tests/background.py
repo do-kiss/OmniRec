@@ -6,6 +6,7 @@ src=root/'stratosphere/sys-omnirec/source'
 overlay=root/'overlay/source'
 code=(src/'applet_mitm_net.cpp').read_text()
 switch=code[code.index('static bool backgroundBusy()'):code.index('Info snapshot()')]
+switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
 service=(src/'applet_mitm_service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
 main=(overlay/'main.cpp').read_text()
@@ -21,6 +22,25 @@ with tempfile.TemporaryDirectory() as td:
 #include <filesystem>
 #include "autostart.hpp"
 #include "omni_version.h"
+#include "menu.hpp"
+using namespace omnirec;
+std::atomic<uint32_t> settings{Default},countAlpha{20};
+std::atomic<bool> useMp4{false};
+std::atomic<uint8_t> gapStep{DefaultGapStep};
+std::atomic<uint8_t> replayMode{1};bool captureFailed=false;
+namespace ams::mitm::applet { using ::settings; }
+bool writable=true;
+bool saveSettings(Preferences){return writable;}
+struct {
+    bool blocked=false,fail=false;
+    int stops=0;
+    bool active()const{return blocked;}
+    bool set(bool b,bool=false){
+        if(fail && b)return false;
+        if(!b)++stops;
+        blocked=b;return true;
+    }
+} captureButton;
 #include <cstring>
 std::atomic<uint32_t> launchMask{},reservedKeys{};
 namespace ams::drain { bool committed=false,closed=false; void request(bool disable){closed=disable;} }
@@ -31,6 +51,7 @@ std::atomic<bool> menuSave{};
 using u64=uint64_t;
 unsigned clockMs=100,frames=0;
 unsigned nowMs(){return clockMs;}
+void LogLine(const char*){}
 void menuFrame(){++frames;}
 struct Recorder { struct Sink { void status(const char*){} } sink; } rec;
 '''+switch+'''
@@ -91,6 +112,27 @@ int main(){
     ams::drain::committed=false;
     assert(!setBackground(1) && !ams::drain::closed && background && bootState()==BootState::Off);
     assert(flipBoot()==BootState::On && background);
+    assert(!setBackground(0));
+    const auto cap=withMode(Default,Capture);
+    assert(!setBackground(1) && replayMode==1 && captureButton.stops>=2);
+    assert(captureButton.blocked && gapMs(gapStep)==180);
+    assert(!configure(withMode(cap,2)) && !captureButton.blocked);
+    writable=false;
+    assert(configure(cap)==3 && !captureButton.blocked && replayMode==1);
+    writable=true;
+    captureButton.fail=true;
+    assert(configure(cap)==5 && captureFailed && !captureButton.blocked);
+    captureButton.fail=false;
+    assert(!configure(cap) && captureButton.blocked && !captureFailed);
+    assert(!configure(tapGapRequest(cap,14)) && gapStep==14 && replayMode==1);
+    assert(!configure(withHoldStep(cap,0)) && !captureButton.blocked);
+    assert(!configure(cap) && captureButton.blocked);
+    assert(!configure(withMode(cap,2)) && !captureButton.blocked && replayMode==1);
+    assert(!configure(cap) && captureButton.blocked);
+    for(unsigned mode:{0u,1u,2u}) {
+        assert(!configure(replayRequest(cap,mode)) && captureButton.blocked && replayMode==mode);
+        assert(!configure(withMode(cap,2)) && !captureButton.blocked && replayMode==mode);
+    }
     assert(flipBoot()==BootState::Off && background);
     fs::create_directory(LAUNCH_FLAG);
     assert(flipBoot()==BootState::Error && fs::is_directory(LAUNCH_FLAG));

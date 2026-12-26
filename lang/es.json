@@ -14,7 +14,7 @@
   "Home": "Inicio",
   "Recordings": "Grabaciones",
   "{n} s": "{n} s",
-  "Capture still triggers system actions": "La captura del sistema sigue activa",
+  "System action unavailable": "Función del sistema no disponible",
   "System button": "Botón del sistema",
   "Stop recording first": "Detén la grabación primero",
   "Shortcut already in use": "Atajo en uso",
@@ -136,5 +136,11 @@
   "Cannot read settings": "No se pueden leer los ajustes",
   "Updating module…": "Actualizando módulo…",
   "Close the game to update": "Cierra el juego para actualizar",
-  "Check update files": "Comprueba los archivos de actualización"
+  "Check update files": "Comprueba los archivos de actualización",
+  "Save replay with Capture": "Guardar repetición",
+  "Disabled": "Desactivado",
+  "Double tap": "Doble toque",
+  "Triple tap": "Triple toque",
+  "Tap interval": "Intervalo entre pulsaciones",
+  "Longer intervals delay screenshots": "Un intervalo largo retrasa las capturas"
 }

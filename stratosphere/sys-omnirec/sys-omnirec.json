@@ -1,5 +1,5 @@
 {
-    "version": "0x0000091F",
+    "version": "0x0000092C",
     "name": "sys-omnirec",
     "title_id": "0x420000000524543A",
     "title_id_range_min": "0x420000000524543A",
@@ -34,6 +34,7 @@
         "clkrst",
         "hid",
         "hid:dbg",
+        "hid:sys",
         "time:u",
         "grc:d",
         "bsd:u",

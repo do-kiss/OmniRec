@@ -88,13 +88,16 @@ for f in sorted((root/'lang').glob('*.json')):
     for k,v in d.items(): test(331,19,v.replace('{n}','9999'),19)
     test(331,18,'OmniRec-Start-20261218-153025-End-20261218-153444-001.mkv',18)
     test(155,23,d['Recording settings'],23)
+    for mode in ('Disabled','Double tap','Triple tap'):
+        test(331,23,d['Save replay with Capture'],20,d[mode])
+    test(296,16,d['System action unavailable'],16)
     test(331,17,d['Wait for recording and saving to finish'],17)
     for k in ('Recordings','Video details','File naming','Recording settings','Record shortcut'):
         test(181,26,d[k])
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
     test(176,20,'999.9 MB '+u['FREE'])
-    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.31'))
+    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.44'))
     test(278,19,d['Used: {n}'].replace('{n}','1999.99 GiB'))
     test(331,19,d['Video length'],23,d['Unreadable'])
     for v in ('Filename','Duration'):
@@ -104,6 +107,8 @@ for f in sorted((root/'lang').glob('*.json')):
         test(388,23,'  '+u['BACK'],23,'  '+a,'  '+d['Recordings'])
     for k in ('Filename','Duration'):
         test(388,23,'  '+d[k],23,'  '+u['OK'],'  '+d['Home'])
+    test(280-measure(b'400 ms',16),16,d['Tap interval'])
+    test(350,15,d['Longer intervals delay screenshots'])
     for k in ('Countdown transparency','Badge transparency'):
         test(280-measure(b'100%',16),16,d[k])
     for v in ('Off','Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'):
@@ -122,7 +127,7 @@ for f in sorted((root/'lang').glob('*.json')):
         if '' in k:test(331,16,'9999/9999 · '+d['Files: {n}'].replace('{n}','999'),17,d[k])
     for v in ('On','Off'):
         room=372-66-measure((''+d[v]).encode(),20)+20
-        label=d['sys-module']+'0.9.31'
+        label=d['sys-module']+'0.9.44'
         assert measure(label.encode(),23)<=room,(code,label,room)
         test(room,23,label)
         test(278,23,label)

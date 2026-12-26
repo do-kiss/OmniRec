@@ -14,7 +14,7 @@
   "Home": "首頁",
   "Recordings": "錄影紀錄",
   "{n} s": "{n} 秒",
-  "Capture still triggers system actions": "擷取鍵仍會觸發系統功能",
+  "System action unavailable": "無法變更截圖鍵系統功能",
   "System button": "系統按鍵",
   "Stop recording first": "請先停止錄影",
   "Shortcut already in use": "此組合鍵已被占用",
@@ -136,5 +136,11 @@
   "Cannot read settings": "無法讀取錄影設定",
   "Updating module…": "正在更新背景模組…",
   "Close the game to update": "請關閉遊戲以更新背景模組",
-  "Check update files": "請檢查更新檔案是否完整"
+  "Check update files": "請檢查更新檔案是否完整",
+  "Save replay with Capture": "截圖鍵儲存回放",
+  "Disabled": "停用",
+  "Double tap": "雙擊",
+  "Triple tap": "三擊",
+  "Tap interval": "連按間隔",
+  "Longer intervals delay screenshots": "間隔過長會導致截圖延遲"
 }

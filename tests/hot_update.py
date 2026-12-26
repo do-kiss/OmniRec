@@ -6,7 +6,7 @@ overlay=root/'overlay/source'
 src=root/'stratosphere/sys-omnirec/source'
 version=(root/'VERSION').read_text().strip()
 main=(overlay/'main.cpp').read_text()
-body=main[main.index('    void updateRuntime()'):main.index('    u64 saveStart=')]
+body=main[main.index('    void updateRuntime()'):main.index('    static u64 clockMs()')]
 with tempfile.TemporaryDirectory() as temp:
     d=Path(temp)
     test=d/'update.cpp'
@@ -50,7 +50,7 @@ struct Menu {
 int main(int argc,char** argv) {
     using namespace omnirec::update;
     assert(supportsReload("0.9.27") && supportsReload("0.9.23"));
-    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.32") &&
+    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.45") &&
            !supportsReload("0.9.2x") && !supportsReload("0.9.22"));
     Menu m;
     m.info.enabled=1;

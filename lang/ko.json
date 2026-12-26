@@ -14,7 +14,7 @@
   "Home": "홈",
   "Recordings": "녹화 목록",
   "{n} s": "{n}초",
-  "Capture still triggers system actions": "시스템 캡처 기능도 작동합니다",
+  "System action unavailable": "시스템 기능을 변경할 수 없습니다",
   "System button": "시스템 버튼",
   "Stop recording first": "먼저 녹화를 중지하세요",
   "Shortcut already in use": "이미 사용 중인 조합입니다",
@@ -136,5 +136,11 @@
   "Cannot read settings": "설정을 읽을 수 없습니다",
   "Updating module…": "모듈 업데이트 중…",
   "Close the game to update": "업데이트하려면 게임을 종료하세요",
-  "Check update files": "업데이트 파일을 확인하세요"
+  "Check update files": "업데이트 파일을 확인하세요",
+  "Save replay with Capture": "캡처 버튼으로 리플레이 저장",
+  "Disabled": "비활성화",
+  "Double tap": "두 번",
+  "Triple tap": "세 번",
+  "Tap interval": "연속 입력 간격",
+  "Longer intervals delay screenshots": "간격이 길면 스크린샷이 지연됩니다"
 }

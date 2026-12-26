@@ -5,7 +5,7 @@
 
 OmniRec 是为 Atmosphère 和 Ultrahand 开发的本地录屏插件。长按快捷键即可开始录制，再次长按停止并保存。录制过程中可以关闭菜单，通过屏幕边缘的计时胶囊查看进度。无需连接电脑或采集卡。
 
-**开发版 0.9.29** 面向 Switch 系统 23.6.0、Atmosphère 1.12.3。不同游戏和系统界面的采集情况可能不同。重要录制前，请先录一段带声音的短片，确认回放正常。
+**开发版 0.9.44** 面向 Switch 系统 23.6.0、Atmosphère 1.12.3。不同游戏和系统界面的采集情况可能不同。重要录制前，请先录一段带声音的短片，确认回放正常。
 
 ## 能录什么
 
@@ -17,7 +17,7 @@ OmniRec 是为 Atmosphère 和 Ultrahand 开发的本地录屏插件。长按快
 
 ## 快速上手
 
-[下载 OmniRec-0.9.29.zip](https://github.com/do-kiss/OmniRec/releases/download/v0.9.29/OmniRec-0.9.29.zip) · [发布说明](https://github.com/do-kiss/OmniRec/releases/tag/v0.9.29)
+[下载 OmniRec-0.9.44.zip](https://github.com/do-kiss/OmniRec/releases/download/v0.9.44/OmniRec-0.9.44.zip) · [发布说明](https://github.com/do-kiss/OmniRec/releases/tag/v0.9.44)
 
 OmniRec 适用于 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 Ultrahand 打开 OmniRec，若「后台模块」处于关闭状态，选中它按 **A** 即可启动。默认开启开机自启，按 **Y** 可单独切换。
 
@@ -28,12 +28,17 @@ OmniRec 适用于 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和
 | 位置 | 按键 | 操作 |
 | --- | --- | --- |
 | 首页录制按钮 | 长按 A 0.8 秒 | 开始录制或停止并保存 |
-| 菜单外 | 默认长按 ZL + ZR + ↓ 1.5 秒 | 切换录制，可在设置中更改 |
+| 录制快捷键 | 默认长按截图键 1.5 秒 | 开始或停止录制，打开 OmniRec 时会在界面内显示保存动画 |
+| 选用截图键时 | 单击 / 双击 | 截屏 / 保存系统回放（需游戏支持） |
 | 倒计时中 | 松开后再次长按 | 按满 0.5 秒暂停倒计时，继续按满触发时长取消，提前松开则继续 |
 | 后台模块 | A / Y | 切换当前运行状态 / 切换开机自启 |
 | 首页与录制记录 | → / ← | 前往录制记录 / 返回首页 |
 | 录制记录 | ZL / A | 切换时长与文件名 / 查看详情 |
 | 选中的录像 | 长按 ZR 0.8 秒，保持并按 A | 永久删除整条录像及其分段。确认前松开 ZR 可取消 |
+
+在「录制设置 → 录制快捷键」中，可将截图键保存回放设为禁用、双击或三击。默认双击，连击间隔为 180 ms，可按 10 ms 一格调整至 100–400 ms。间隔越长，单击截图等待越久。升级会保留已有快捷键。
+
+**截图键接管提醒**　后台启用且使用截图键快捷键时，OmniRec 会把系统中的截图键临时映射为“无效”，再读取原始按键。唤醒主机时系统可能提示按键分配已改变。要继续使用，请保留当前映射。要恢复原映射，请在手柄连接时换用组合键或关闭后台模块，再卸载或移除 SD 卡。
 
 菜单内开始录制时，倒计时留在首页。手动关闭菜单后，悬浮提示会接续显示。设置中的文件命名规则支持开始时间、结束时间、视频时长和起止时间。只有实际分段后才会添加序号。
 

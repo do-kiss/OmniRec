@@ -14,7 +14,7 @@
   "Home": "Главная",
   "Recordings": "Записи",
   "{n} s": "{n} с",
-  "Capture still triggers system actions": "Системный захват остаётся активным",
+  "System action unavailable": "Системная функция недоступна",
   "System button": "Системная кнопка",
   "Stop recording first": "Сначала остановите запись",
   "Shortcut already in use": "Сочетание уже занято",
@@ -136,5 +136,11 @@
   "Cannot read settings": "Ошибка чтения настроек",
   "Updating module…": "Обновление модуля…",
   "Close the game to update": "Закройте игру для обновления",
-  "Check update files": "Проверьте файлы обновления"
+  "Check update files": "Проверьте файлы обновления",
+  "Save replay with Capture": "Сохранить повтор",
+  "Disabled": "Отключено",
+  "Double tap": "Двойное нажатие",
+  "Triple tap": "Тройное нажатие",
+  "Tap interval": "Интервал нажатий",
+  "Longer intervals delay screenshots": "Большой интервал задерживает снимок экрана"
 }

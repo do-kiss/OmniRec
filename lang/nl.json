@@ -14,7 +14,7 @@
   "Home": "Start",
   "Recordings": "Opnamen",
   "{n} s": "{n} s",
-  "Capture still triggers system actions": "Systeemopname blijft actief",
+  "System action unavailable": "Systeemfunctie niet beschikbaar",
   "System button": "Systeemknop",
   "Stop recording first": "Stop eerst de opname",
   "Shortcut already in use": "Sneltoets al in gebruik",
@@ -136,5 +136,11 @@
   "Cannot read settings": "Instellingen niet leesbaar",
   "Updating module…": "Module bijwerken…",
   "Close the game to update": "Sluit het spel om bij te werken",
-  "Check update files": "Controleer de updatebestanden"
+  "Check update files": "Controleer de updatebestanden",
+  "Save replay with Capture": "Herhaling opslaan",
+  "Disabled": "Uit",
+  "Double tap": "Tweemaal",
+  "Triple tap": "Driemaal",
+  "Tap interval": "Tijd tussen tikken",
+  "Longer intervals delay screenshots": "Langere intervallen vertragen schermafdrukken"
 }

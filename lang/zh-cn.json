@@ -14,7 +14,7 @@
   "Home": "首页",
   "Recordings": "录制记录",
   "{n} s": "{n} 秒",
-  "Capture still triggers system actions": "截图键仍会触发系统功能",
+  "System action unavailable": "无法更改截图键系统功能",
   "System button": "系统按键",
   "Stop recording first": "请先停止录制",
   "Shortcut already in use": "该组合已被占用",
@@ -136,5 +136,11 @@
   "Cannot read settings": "无法读取录制设置",
   "Updating module…": "正在更新后台模块…",
   "Close the game to update": "请关闭游戏以更新后台模块",
-  "Check update files": "请检查更新文件是否完整"
+  "Check update files": "请检查更新文件是否完整",
+  "Save replay with Capture": "截图键保存回放",
+  "Disabled": "禁用",
+  "Double tap": "双击",
+  "Triple tap": "三击",
+  "Tap interval": "连击间隔",
+  "Longer intervals delay screenshots": "间隔过长会导致截图延迟"
 }

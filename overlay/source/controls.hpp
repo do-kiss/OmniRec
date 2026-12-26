@@ -96,7 +96,7 @@ public:
         label.swap(this->m_labelShown);
         const int x=this->barX();
         const int room=int(this->getWidth())-17-x-12-layout::width(r,this->m_valuePart,16);
-        const auto line=layout::fit(r,label,room,16);
+        const auto line=layout::fit(r,this->m_labelShown,room,16);
         paintLine(r,line,x,this->getY()+30,
             (!this->m_focused || !ult::useSelectionText)?tsl::defaultTextColor:tsl::selectedTextColor);
     }

@@ -14,7 +14,7 @@
   "Home": "Accueil",
   "Recordings": "Vidéos",
   "{n} s": "{n} s",
-  "Capture still triggers system actions": "La capture système reste active",
+  "System action unavailable": "Fonction système indisponible",
   "System button": "Bouton système",
   "Stop recording first": "Arrêtez d’abord la capture",
   "Shortcut already in use": "Raccourci déjà utilisé",
@@ -136,5 +136,11 @@
   "Cannot read settings": "Lecture des réglages impossible",
   "Updating module…": "Mise à jour du module…",
   "Close the game to update": "Fermez le jeu pour mettre à jour",
-  "Check update files": "Vérifiez les fichiers de mise à jour"
+  "Check update files": "Vérifiez les fichiers de mise à jour",
+  "Save replay with Capture": "Enregistrer le replay",
+  "Disabled": "Désactivé",
+  "Double tap": "Double appui",
+  "Triple tap": "Triple appui",
+  "Tap interval": "Intervalle entre appuis",
+  "Longer intervals delay screenshots": "Un intervalle long retarde les captures"
 }

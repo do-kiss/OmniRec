@@ -74,11 +74,15 @@ constexpr unsigned resolution(uint32_t raw) { return raw&4 ? 1080 : 720; }
 constexpr uint64_t Reserve=128ULL*1024*1024;
 // Medium quality, first shortcut, 3 s countdown, top right, 1.5 s hold.
 constexpr uint32_t Default=withHoldStep(withPosition(withCountdown(
-    withTransparency(withMode(1,1),DefaultCapsuleAlpha),3),2),3);
+    withTransparency(withMode(1,Capture),DefaultCapsuleAlpha),3),2),3);
+constexpr unsigned GapMin=100, GapStep=10, GapMaxStep=30, DefaultGapStep=8;
+constexpr unsigned gapMs(unsigned step) { return GapMin+step*GapStep; }
 struct Preferences {
     uint32_t config=Default;
     uint32_t countdownAlpha=DefaultCountdownAlpha;
     bool mp4=false;
+    uint8_t replay=1; // 0 disabled, 1 double tap, 2 triple tap
+    uint8_t gapStep=DefaultGapStep;
 };
 constexpr uint64_t updateRequest(uint32_t raw,unsigned countAlpha) {
     // High word zero means keep the saved countdown value (e.g. shortcut edits).
@@ -89,12 +93,23 @@ constexpr uint64_t updateRequest(uint32_t raw,unsigned countAlpha) {
 constexpr uint64_t formatRequest(uint32_t raw,bool mp4) {
     return raw | (uint64_t(mp4?2:1)<<40);
 }
+constexpr uint64_t replayRequest(uint32_t raw,unsigned mode) {
+    return raw | (uint64_t(mode+1)<<48);
+}
+constexpr uint64_t tapGapRequest(uint32_t raw,unsigned step) {
+    return raw | (uint64_t(step+1)<<56);
+}
+constexpr bool blockCapture(uint32_t raw) {
+    return shortcutMode(raw)==Capture;
+}
 inline bool applyUpdate(Preferences& prefs,uint64_t request) {
-    const unsigned alpha=(request>>32)&255, format=request>>40;
-    if(!valid(uint32_t(request)) || alpha>101 || format>2) return false;
+    const unsigned alpha=(request>>32)&255, format=(request>>40)&255, capture=(request>>48)&255, gap=request>>56;
+    if(!valid(uint32_t(request)) || alpha>101 || format>2 || capture>3 || gap>GapMaxStep+1) return false;
     prefs.config=uint32_t(request);
     if(alpha) prefs.countdownAlpha=alpha-1;
     if(format) prefs.mp4=format==2;
+    if(capture) prefs.replay=capture-1;
+    if(gap) prefs.gapStep=gap-1;
     return true;
 }
 constexpr unsigned capsuleChoice(uint32_t raw) { return raw&256?6:position(raw); }
@@ -109,7 +124,8 @@ struct Info {
     char status[48];
     uint8_t recordingId[16];
     uint32_t enabled, busy;
-    uint16_t countdownAlpha, format;
+    uint8_t countdownAlpha, gapStep;
+    uint8_t format, captureStatus; // low two bits: replay mode, bit 2: mapping failed
     uint32_t connections;
 };
 static_assert(sizeof(Info)==128);

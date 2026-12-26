@@ -3,6 +3,8 @@ from pathlib import Path
 import tempfile, subprocess
 src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
 text=(src/'applet_mitm_net.cpp').read_text()
+overlay=(src.parents[2]/'overlay/source/main.cpp').read_text()
+heartbeat=overlay[overlay.index('static u64 saveStart='):overlay.index('static void drawSave(')]
 def excerpt(start,end):
     return text[text.index(start):text.index(end,text.index(start))]
 with tempfile.TemporaryDirectory() as d:
@@ -15,6 +17,7 @@ with tempfile.TemporaryDirectory() as d:
 #include "countdown.hpp"
 using u64=uint64_t;
 using u32=uint32_t;
+using u8=uint8_t;
 namespace omnirec {
 std::mutex mutex;
 struct Recorder { struct Sink { void status(const char* text){assert(!strcmp(text,"Ready"));} } sink; } rec;
@@ -22,6 +25,16 @@ u64 clockMs=100;
 u64 nowMs(){return clockMs;}
 '''+excerpt('constinit std::atomic<bool> background','constinit std::atomic<u32> reservedKeys')+
 excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t scenePacket(', 'void menuFrame()')+excerpt('void shortcutInput(', '\n}\n\nnamespace ams::mitm::applet')+'''
+}
+namespace ui {
+using namespace omnirec;
+u64 uiTime(){return clockMs;}
+bool serviceIsActive(void*){return true;}
+int server;
+#define R_FAILED(x) ((x)!=0)
+#define serviceDispatchOut(s,id,value) ((value=menuPacket()),0)
+#define serviceDispatch(s,id) saveShown()
+'''+heartbeat+'''
 }
 int main(){
     using namespace omnirec;
@@ -88,6 +101,53 @@ int main(){
     saveShown();
     dotClosed();
     assert(!stopUntil && controllerState()==1);
+    // Drive the actual overlay heartbeat with a shortcut stop. Exercise fast
+    // completion, a long flush, error/no frames and exiting during the spinner.
+    for(unsigned result:{6u,7u,8u,5u}) {
+        clockMs+=500;
+        menuSave=false;
+        active=true;
+        dotWanted=true;
+        ui::menuHeartbeat();
+        assert(!ui::saveStart);
+        active=dotWanted=false;
+        finalSeconds=123;
+        finishStyle=0x80000000u|(20<<4);
+        finishScene=result==7?5:result;
+        stopUntil=clockMs+5400;
+        clockMs+=125;
+        ui::menuHeartbeat();
+        assert(menuSave && ui::saveStart==clockMs && !ui::confirmed);
+        assert(((ui::packet>>11)&0xfffff)==123 && !(menuPacket()>>31));
+        const u64 began=clockMs;
+        clockMs+=825;
+        ui::menuHeartbeat();
+        assert(ui::saveStart==began && !ui::confirmed);
+        if(result==5) {
+            menuAction(3);
+            clockMs+=500;
+            finishScene=6;
+            assert(controllerState()==1 && !hudPacket() && !(menuPacket()>>31));
+            saveShown();
+            clockMs+=2100;
+            ui::menuHeartbeat();
+            break;
+        }
+        if(result==7) {
+            clockMs+=2000;
+            ui::menuHeartbeat();
+            assert(!ui::confirmed && ui::saveStart==began);
+            finishScene=result;
+        }
+        clockMs+=25;
+        ui::menuHeartbeat();
+        assert(ui::confirmed==clockMs && (ui::packet&15)==result);
+        clockMs+=1800;
+        ui::menuHeartbeat();
+        assert(!stopUntil && !ui::saveStart && !hudPacket());
+        menuAction(3);
+    }
+    menuSave=false; // recording start resets ownership
     menuAction(1);
     clockMs+=2001;
     assert(!menuVisible(clockMs)); // timeout if the overlay dies

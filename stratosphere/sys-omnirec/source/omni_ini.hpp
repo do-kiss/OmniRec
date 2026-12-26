@@ -10,6 +10,7 @@ inline constexpr const char *qualities[]={"high","medium","low"};
 inline constexpr const char *positions[]={"top_left","top_center","top_right","bottom_left","bottom_center","bottom_right"};
 inline constexpr const char *bases[]={"start","end","duration","start_end"};
 inline constexpr const char *styles[]={"standard","compact","full"};
+inline constexpr const char *replayModes[]={"disabled","double","triple"};
 inline constexpr const char *flags[]={"false","true"};
 
 inline View trim(View s) {
@@ -74,7 +75,13 @@ inline bool decode(View text,Config& out) {
                 field=4; if(!flag) raw|=8;
             }
         } else if(section=="shortcut") {
-            if(key=="buttons") {
+            if(key=="replay" && choice(v,replayModes)<3) {
+                field=17; prefs.replay=choice(v,replayModes);
+            } else if(key=="tap_interval_ms" && n>=GapMin && n<=gapMs(GapMaxStep) && (n-GapMin)%GapStep==0) {
+                field=19; prefs.gapStep=(n-GapMin)/GapStep;
+            } else if(key=="system_capture" && flag<2) {
+                field=18; // Obsolete switch has no click-count meaning.
+            } else if(key=="buttons") {
                 const auto mode=choice(v,keys);
                 if(mode>=KeyCount) return false;
                 field=5; raw=withMode(raw,mode);
@@ -123,15 +130,15 @@ inline bool decode(View text,Config& out) {
 inline bool encode(const Config& config,char *buf,size_t capacity) {
     const auto& prefs=config.recording;
     const auto raw=prefs.config,rule=naming(raw);
-    if(!valid(raw) || prefs.countdownAlpha>100) return false;
+    if(!valid(raw) || prefs.countdownAlpha>100 || prefs.replay>2 || prefs.gapStep>GapMaxStep) return false;
     int n=std::snprintf(buf,capacity,
         "[recording]\nquality = %s\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\n\n"
-        "[shortcut]\nbuttons = %s\nhold_ms = %u\n\n"
+        "[shortcut]\nbuttons = %s\nhold_ms = %u\nreplay = %s\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
         "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\n",
         qualities[raw&3],resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
-        keys[modeOf(raw)],holdMs(raw),countdown(raw),prefs.countdownAlpha,
+        keys[modeOf(raw)],holdMs(raw),replayModes[prefs.replay],gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
         config.showNames?"filename":"duration");

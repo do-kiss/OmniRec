@@ -13,6 +13,7 @@
 #include "applet_mitm_armfile.hpp"
 #include "applet_mitm_sm.hpp"
 #include "omni_version.h"
+#include "capture_button.hpp"
 #include "hud_language.h"
 #include "drain.hpp"
 #include "applet_mitm_donor.hpp"
@@ -159,11 +160,14 @@ constinit os::SdkMutex mutex;
 constinit std::atomic<bool> background{false};
 constinit std::atomic<u32> menuCommand{0};
 // The stop source owns the result, even if its display closes during I/O.
-constinit std::atomic<bool> menuSave{false};
+constinit std::atomic<bool> menuSave{false},menuWatching{false};
 constinit std::atomic<u64> lastControllerPoll{0};
 constinit std::atomic<u32> hudLanguage{0};
 constinit std::atomic<bool> active{false};
 constinit size_t sent=0;
+constinit std::atomic<u8> replayMode{1};
+constinit std::atomic<u8> gapStep{omnirec::DefaultGapStep};
+constinit bool captureFailed=false;
 constinit std::atomic<bool> useMp4{false};
 constinit std::atomic<u32> countAlpha{omnirec::DefaultCountdownAlpha};
 constinit std::atomic<u32> settings{omnirec::Default},current{omnirec::Default};
@@ -239,6 +243,7 @@ struct RecordingFile {
         return ok?n:0;
     }
 };
+constinit CaptureButton<RecordingFile> captureButton{};
 bool saveSettings(const omnirec::Preferences& prefs) {
     return omnirec::ini::change<RecordingFile>(&prefs,nullptr);
 }
@@ -247,6 +252,8 @@ void loadSettings() {
     if(!omnirec::ini::load<RecordingFile>(config)) LogLine("config.ini: failed to load or initialize settings");
     settings=config.recording.config;
     useMp4=config.recording.mp4;
+    replayMode=config.recording.replay;
+    gapStep=config.recording.gapStep;
     countAlpha=config.recording.countdownAlpha;
 }
 u64 duration() {
@@ -381,11 +388,22 @@ void poll(void *) {
         enough();
         rec.sink.status("Ready");
     }
-    u64 checkAt=0,spaceAt=0,checkedMenu=0;
+    u64 checkAt=0,spaceAt=0,checkedMenu=0,mappingAt=0;
     for(;;) {
         os::SleepThread(TimeSpan::FromMilliSeconds(pending?20:100));
         const u64 now=nowMs();
         pollUnload(now);
+        if(now>=mappingAt && background.load()) {
+            mappingAt=now+2000;
+            std::scoped_lock lk(mutex);
+            if(background && captureButton.needsPoll()) {
+                const bool wasActive=captureButton.active();
+                if(!captureButton.set(wasActive,true) && wasActive) {
+                    captureFailed=true;
+                    LogLine("capture: remap lost, returning to system actions");
+                }
+            }
+        }
         if(now>=checkAt || (pending && now>=deadline.until(now))) {
             checkAt=now+280;
             // Pick up edits made from Ultrahand itself once the menu closes.
@@ -513,14 +531,21 @@ static bool backgroundBusy() {
 }
 // Keep existing service sessions alive. Serialize the switch with recording start.
 uint32_t setBackground(uint32_t enable) {
-    using namespace ams;
     std::scoped_lock lk(mutex);
-    if(drain::committed) return 2;
+    if(ams::drain::committed) return 2;
     if(enable && background.load()) return 0;
     if(backgroundBusy() || menuCommand.load()) return 1;
     // Session-only. The overlay owns the independent launcher boot flag.
+    const bool block=enable && blockCapture(effective(settings.load(),launchMask.load(),reservedKeys.load()));
+    // On boot the controllers can enumerate after the launcher starts.
+    captureFailed=false;
+    if(!captureButton.set(block,block)) {
+        if(!enable) return 5;
+        captureFailed=true;
+        LogLine("capture: mapping failed, system actions unchanged");
+    }
     keyRequest=false;
-    drain::request(!enable);
+    ams::drain::request(!enable);
     background=enable!=0;
     rec.sink.status(enable?"Ready":"Module off");
     return 0;
@@ -545,7 +570,9 @@ Info snapshot() {
     std::scoped_lock lk(mutex);
     Info i{};
     i.countdownAlpha=countAlpha.load();
+    i.gapStep=gapStep.load();
     i.format=useMp4.load();
+    i.captureStatus=replayMode.load() | (captureFailed?4:0);
     i.enabled=background.load();
     i.connections=ams::drain::connections.load();
     i.busy=backgroundBusy();
@@ -567,10 +594,21 @@ uint32_t configure(uint64_t request) {
     std::scoped_lock lk(mutex);
     if(drain::committed) return 3;
     if(active || pending || g_tx_net.load()) return 1;
-    Preferences prefs{raw,countAlpha.load(),useMp4.load()};
+    Preferences prefs{raw,countAlpha.load(),useMp4.load(),replayMode.load(),gapStep.load()};
     if(!applyUpdate(prefs,request)) return 2;
     if(effective(raw,launchMask.load(),reservedKeys.load())!=raw) return 4;
-    if(!saveSettings(prefs)) return 3;
+    const bool previous=captureButton.active();
+    if(!captureButton.set(background.load() && blockCapture(raw))) {
+        captureFailed=true;
+        return 5;
+    }
+    if(!saveSettings(prefs)) {
+        if(!captureButton.set(previous)) {captureFailed=true;return 5;}
+        return 3;
+    }
+    captureFailed=false;
+    replayMode=prefs.replay;
+    gapStep=prefs.gapStep;
     countAlpha=prefs.countdownAlpha;
     useMp4=prefs.mp4;
     ams::mitm::applet::settings=raw;
@@ -611,8 +649,19 @@ uint32_t dotState() {
 // No recorder mutex here: the UI can animate during a blocking SD flush.
 uint32_t menuPacket() {
     const auto now=nowMs();
+    const bool watching=menuWatching.load() && menuVisible(now);
     reserveMenu(now+350);
-    return scenePacket(now);
+    const auto packet=scenePacket(now);
+    const auto scene=packet&15;
+    if(scene<5 || scene>8) {
+        menuWatching=true;
+        return packet;
+    }
+    // Only the menu that was already on screen can take over a shortcut save.
+    // Bit 31 is the one-shot handoff here; the HUD keeps its flight flag.
+    menuWatching=false;
+    const bool handoff=watching && !menuSave.exchange(true);
+    return (packet&0x7fffffffu)|(handoff?0x80000000u:0u);
 }
 uint64_t hudPacket() {
     lastControllerPoll=nowMs();
@@ -640,6 +689,7 @@ void menuAction(uint32_t command) {
         countdownGesture(CountdownClock::Menu,Gesture::Release);
         auto suppressed=Session::Suppressed;
         session.compare_exchange_strong(suppressed,Session::Cold);
+        menuWatching=false;
         menuUntil=0;
         return;
     }
@@ -698,6 +748,9 @@ bool menuKeys(uint32_t held) {
     }
     prev=down;
     return down;
+}
+bool captureHeld(bool shared,bool allowTap,bool& fast) {
+    return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()));
 }
 uint32_t shortcutConfig() {
     if(!background.load()) return 0;

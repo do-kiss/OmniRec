@@ -63,8 +63,7 @@ namespace ams::mitm::applet {
 
         /* HOME is also not an Npad bit - same shm layout as Capture.
          * Read-only: no hid:sys (ActivateHomeButton / EnableAppletToGetInput).
-         * hid:sys is not in this module's access list, and an earlier hid:sys
-         * call from here crashed the HOME menu's controller settings (M99b). */
+         * Only Capture uses the mapping service, never HOME. */
         struct HomeButtonReader {
             u64 last_buttons = 0;
             bool said_live = false, said_dead = false;
@@ -105,13 +104,13 @@ namespace ams::mitm::applet {
             ::omnirec::Hold hold;
             for (;;) {
                 if (!ready && !hid_failed) {
-                    /* READ-ONLY pad/shm. No hid:sys. Do NOT open time here:
+                    /* Pad/shm initialization. Do NOT open time here:
                      * holding time from this sysmodule blanks the HOME clock
                      * and breaks timezone / network sync. timeInitialize stays
                      * gated to screenshots (same as upstream). */
                     SmUse sm_hid;
                     const ::Result rh = hidInitialize();
-                    LogLine("input: hid up (read-only) rc=0x%x - HOME watch always on (shm only, 100 ms poll when shot off)", rh);
+                    LogLine("input: hid up rc=0x%x - HOME watch always on (shm only, 100 ms poll when shot off)", rh);
                     if (R_FAILED(rh)) {
                         hid_failed = true;
                         LogLine("input: no hid - HOME-button detach confirm unavailable this boot");
@@ -121,15 +120,30 @@ namespace ams::mitm::applet {
                     }
                 }
                 const bool shot_on = g_shot_enabled.load(std::memory_order_relaxed);
+                bool fastCapture=false;
                 if (ready) {
                     const auto shortcut=::omnirec::shortcutConfig();
                     const unsigned key=::omnirec::shortcutMode(shortcut);
                     padUpdate(&pad);
                     const bool menu=::omnirec::menuKeys(padGetButtons(&pad));
                     const bool wasDown=hold.down;
-                    const bool fired=hold.update(menu?0:key,key?padGetButtons(&pad):0,key==::omnirec::Capture && capture.Held(),
+                    const bool sharedCapture=capture.Held();
+                    const bool physical=::omnirec::captureHeld(sharedCapture,!menu && key==::omnirec::Capture,fastCapture);
+                    const bool fired=hold.update(menu?0:key,key?padGetButtons(&pad):0,key==::omnirec::Capture && physical,
                                    armTicksToNs(armGetSystemTick())/1000000,::omnirec::holdMs(shortcut));
                     if(fired || wasDown!=hold.down) ::omnirec::shortcutInput(hold.down,fired);
+                    static u64 pressStart=0,firstSample=0;
+                    if(!wasDown && hold.down) {
+                        if(key==::omnirec::Capture) LogLine("capture: press shared=%d",int(sharedCapture));
+                        pressStart=hold.since;
+                        firstSample=capture.last_sampling;
+                    }
+                    if(key==::omnirec::Capture && (fired || (wasDown && !hold.down))) {
+                        const auto elapsed=armTicksToNs(armGetSystemTick())/1000000;
+                        LogLine("capture: shortcut %s after %llu ms (threshold %u ms) shared=%d streamUpdated=%d",
+                            fired?"triggered":"released",static_cast<unsigned long long>(elapsed-pressStart),
+                            ::omnirec::holdMs(shortcut),int(sharedCapture),int(capture.last_sampling!=firstSample));
+                    }
                     if (home.PressedEdge()) {
                         g_home_button_tick.store(armGetSystemTick(), std::memory_order_relaxed);
                         LogLine("homebtn: HOME pressed");
@@ -159,7 +173,7 @@ namespace ams::mitm::applet {
                 /* HOME-only: 100 ms is enough for a button edge (confirm window
                  * is seconds). Screenshots keep 25 ms so combos stay snappy.
                  * Core 3 is shared with the display-IPC thread. */
-                os::SleepThread(TimeSpan::FromMilliSeconds((hold.down || ::omnirec::indicatorRunning()) ? 16 : (shot_on ? 25 : 100)));
+                os::SleepThread(TimeSpan::FromMilliSeconds(fastCapture ? 10 : (hold.down || ::omnirec::indicatorRunning()) ? 16 : (shot_on ? 25 : 100)));
             }
         }
 

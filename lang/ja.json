@@ -14,7 +14,7 @@
   "Home": "ホーム",
   "Recordings": "録画履歴",
   "{n} s": "{n} 秒",
-  "Capture still triggers system actions": "本体のキャプチャー機能も動作します",
+  "System action unavailable": "本体機能を変更できません",
   "System button": "本体ボタン",
   "Stop recording first": "先に録画を停止してください",
   "Shortcut already in use": "使用中の組み合わせです",
@@ -136,5 +136,11 @@
   "Cannot read settings": "設定を読み込めません",
   "Updating module…": "モジュールを更新中…",
   "Close the game to update": "ゲームを終了すると更新されます",
-  "Check update files": "更新ファイルを確認してください"
+  "Check update files": "更新ファイルを確認してください",
+  "Save replay with Capture": "キャプチャーでリプレイ保存",
+  "Disabled": "無効",
+  "Double tap": "2回押し",
+  "Triple tap": "3回押し",
+  "Tap interval": "連打間隔",
+  "Longer intervals delay screenshots": "間隔が長いとスクリーンショットが遅れます"
 }

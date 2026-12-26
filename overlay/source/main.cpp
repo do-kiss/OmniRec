@@ -25,14 +25,44 @@ using Item=tsl::elm::ListItem;
 using Renderer=tsl::gfx::Renderer;
 #include "controls.hpp"
 static Service server{};
-static void menuHeartbeat() {
-    if(!serviceIsActive(&server)) return;
-    static u64 nextBeat=0;
-    const u64 now=armGetSystemTick();
-    if(now<nextBeat) return;
-    nextBeat=now+armNsToTicks(120000000);
-    u32 ignored=0;
-    serviceDispatchOut(&server,31,ignored);
+// All pages share one save timeline, including when B returns to the home page.
+static u64 saveStart=0,confirmed=0,packetTick=0;
+static u32 packet=0;
+static void menuHeartbeat(bool fast=false) {
+    const auto now=uiTime();
+    if(!serviceIsActive(&server)) {
+        saveStart=confirmed=packetTick=packet=0;
+        return;
+    }
+    if(packetTick && now-packetTick<((fast || saveStart)?25u:120u)) return;
+    packetTick=now;
+    if(R_FAILED(serviceDispatchOut(&server,31,packet))) {
+        saveStart=confirmed=packet=0;
+        return;
+    }
+    const auto scene=packet&15;
+    const bool saving=scene>=5 && scene<=8;
+    if(!saveStart && saving && (packet&0x80000000u)) saveStart=now;
+    if(!saveStart) return;
+    // A fast SD flush may already have completed before the first poll.
+    if(saving && scene>=6 && now-saveStart>=850 && !confirmed) confirmed=now;
+    if(confirmed && now-confirmed>=1800) {
+        serviceDispatch(&server,29);
+    } else if(saving || (!confirmed && now-saveStart<2000)) return;
+    saveStart=confirmed=packet=0;
+}
+static void drawSave(Renderer *r,int cx,int cy,bool compact,unsigned fallbackSeconds,unsigned alpha) {
+    const auto now=uiTime();
+    const auto scene=packet&15;
+    const bool saving=scene>=5 && scene<=8;
+    menuCard::draw(r,cx,cy,confirmed?scene:5,saving?(packet>>11)&0xfffff:fallbackSeconds,
+                   int(now-saveStart),confirmed?int(now-confirmed):0,saving?(packet>>4)&127:alpha,compact);
+}
+static void drawPageSave(Renderer *r) {
+    if(!saveStart) return;
+    const int x=tsl::cfg::FramebufferWidth/2,y=tsl::cfg::FramebufferHeight/2;
+    r->drawRoundedRect(x-124,y-96,248,192,22,Renderer::a(tsl::Color(1,1,1,14)));
+    drawSave(r,x,y,false,0,0);
 }
 #include "locale.hpp"
 static unsigned showCount;
@@ -120,6 +150,7 @@ public:
         ult::nextPageWidth.store(0);
         ult::noClickableItems.store(false);
         HeaderOverlayFrame::draw(r);
+        drawPageSave(r);
     }
 };
 
@@ -214,6 +245,7 @@ public:
         }
         if(m_header) m_header->frame(r);
         if(m_contentElement) m_contentElement->frame(r);
+        if(history) drawPageSave(r);
         tsl::drawEdgeSeparator(r);
     }
 };
@@ -269,25 +301,99 @@ class Shortcuts : public tsl::Gui {
     Item *selected=nullptr;
     Heading *hint=nullptr;
     std::vector<std::string> steps{tr("Off"),formatLabel("{n} s","0.5"),formatLabel("{n} s","1"),formatLabel("{n} s","1.5"),formatLabel("{n} s","2"),formatLabel("{n} s","2.5"),formatLabel("{n} s","3")};
+    List *list=nullptr;
+    Item *captureRow=nullptr;
+    Item *replayRow=nullptr;
+    u8 &captureStatus, &gapStep;
+    using GapBar=LocalBar<tsl::elm::NamedStepTrackBarV2>;
+    GapBar *gapBar=nullptr;
+    tsl::elm::CustomDrawer *gapNote=nullptr;
+    std::vector<std::string> intervals;
+    void syncGap(unsigned mode,int index) {
+        if(!mode) {
+            if(gapBar) {
+                list->removeItem(gapBar);
+                list->removeItem(gapNote);
+                gapBar=nullptr;
+                gapNote=nullptr;
+            }
+            return;
+        }
+        if(gapBar) return;
+        if(intervals.empty()) {
+            for(unsigned i=0;i<=omnirec::GapMaxStep;i++)
+                intervals.push_back(std::to_string(omnirec::gapMs(i))+" ms");
+        }
+        gapBar=new GapBar(tr("Tap interval"),"",intervals,nullptr,nullptr,{},"",true,true);
+        gapBar->setValueAndIndex(gapStep);
+        gapBar->setSimpleCallback([this](s16 step,s16) {
+            if(!gapBar || !gapBar->isFinalUpdate() || step==gapStep) return;
+            u32 rc=0;
+            if(!sendSettings(omnirec::tapGapRequest(config,step),rc) || rc) {
+                gapBar->setValueAndIndex(gapStep);
+                hint->error(rc==1?tr("Stop recording first"):tr("Could not save. Try again"));
+                return;
+            }
+            gapStep=step;
+            updateHint();
+        });
+        gapNote=new tsl::elm::CustomDrawer([since=uiTime()](Renderer *r,s32 x,s32 y,s32 w,s32){
+            auto line=layout::fit(r,tr("Longer intervals delay screenshots"),int(w)-32,15,15);
+            paintLine(r,line,x+16,y+18,Renderer::a(tsl::style::color::ColorDescription),since);
+        });
+        list->addItem(gapBar,0,index);
+        list->addItem(gapNote,30,index<0?-1:index+1);
+    }
     void updateHint() {
-        hint->setText(omnirec::shortcutMode(config)==omnirec::Capture
-            ?tr("Capture still triggers system actions"):tr("System button"));
+        hint->setText(tr("System button"));
+        if(!captureRow || omnirec::modeOf(config)!=omnirec::Capture) {
+            syncGap(0,-1);
+            if(replayRow) list->removeItem(replayRow);
+            replayRow=nullptr;
+            return;
+        }
+        if(captureStatus&4) hint->error(tr("System action unavailable"));
+        const unsigned mode=(captureStatus&3)%3;
+        const char *names[]={"Disabled","Double tap","Triple tap"};
+        if(replayRow) {
+            replayRow->setValue(tr(names[mode]));
+            const int index=list->getIndexInList(replayRow);
+            syncGap(mode,index<0?-1:index+1);
+            return;
+        }
+        replayRow=new AutoRow<SettingItem>(tr("Save replay with Capture"),tr(names[mode]));
+        replayRow->setClickListener([this](u64 buttons) {
+            if(!(buttons&HidNpadButton_A)) return false;
+            const unsigned next=((captureStatus&3)+1)%3;
+            u32 rc=0;
+            if(!sendSettings(omnirec::replayRequest(config,next),rc) || rc) {
+                hint->error(rc==5?tr("System action unavailable"):rc==1?tr("Stop recording first"):tr("Could not save. Try again"));
+                return true;
+            }
+            captureStatus=next;
+            updateHint();
+            return true;
+        });
+        const int index=list->getIndexInList(captureRow);
+        list->addItem(replayRow,0,index<0?-1:index+1);
+        syncGap(mode,index<0?-1:index+2);
     }
     bool save(u32 raw) {
         u32 rc=0;
         if(!sendSettings(raw,rc) || rc) {
-            hint->error(rc==1?tr("Stop recording first"):rc==4?tr("Shortcut already in use"):tr("Could not save. Try again"));
+            hint->error(rc==1?tr("Stop recording first"):rc==4?tr("Shortcut already in use"):rc==5?tr("System action unavailable"):tr("Could not save. Try again"));
             return false;
         }
         config=raw;
+        captureStatus&=3;
         updateHint();
         return true;
     }
 public:
-    explicit Shortcuts(u32 &current):config(current) {}
+    Shortcuts(u32 &current,u8 &status,u8 &step):config(current),captureStatus(status),gapStep(step) {}
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Record shortcut"));
-        auto list=new List();
+        list=new List();
         list->addItem(new Heading(tr("Shortcut activation")));
         auto bar=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Hold time"),"",steps,
             nullptr,nullptr,{},"",true,true);
@@ -300,11 +406,11 @@ public:
         list->addItem(bar);
         hint=new Heading(tr("System button"));
         list->addItem(hint);
-        updateHint();
         const u32 blocked=reserved();
         auto add=[&](unsigned n) {
             if(blocked&(1u<<n)) return;
             auto item=new AutoRow<Item>(glyph(n));
+            if(n==omnirec::Capture) captureRow=item;
             item->setRadioSelector();
             if(n==omnirec::modeOf(config)) {
                 selected=item;
@@ -322,6 +428,7 @@ public:
             list->addItem(item);
         };
         add(omnirec::Capture);
+        updateHint();
         list->addItem(new Heading(tr("Button combinations")));
         for(unsigned n:{1u,6u,7u,8u,2u,9u,10u,11u,12u,13u,4u}) add(n);
         for(unsigned n=14;n<=22;n++) add(n);
@@ -337,6 +444,7 @@ public:
 class Settings : public tsl::Gui {
     Item *quality,*resolution,*rate,*sound,*combo,*naming,*format;
     bool mp4;
+    u8 captureStatus,gapStep;
     Heading *notice;
     tsl::elm::TrackBarV2 *delay,*alpha,*countBar,*place;
     u32 countAlpha;
@@ -374,7 +482,7 @@ class Settings : public tsl::Gui {
 public:
     u32 last=~0u;
     void update() override { if(last!=config) { last=config; refresh(); } }
-    Settings(u32 value,u32 percent,bool useMp4):mp4(useMp4),countAlpha(percent),config(value) {}
+    Settings(u32 value,u32 percent,bool useMp4,u8 status,u8 step):mp4(useMp4),captureStatus(status),gapStep(step),countAlpha(percent),config(value) {}
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Recording settings"));
         auto list=new tsl::elm::List();
@@ -385,7 +493,7 @@ public:
                 if(id==0) save((config&~3u)|((config&3)+1)%3);
                 if(id==1) save(config^4);
                 if(id==2) save(config^8);
-                if(id==3) tsl::changeTo<Shortcuts>(config);
+                if(id==3) tsl::changeTo<Shortcuts>(config,captureStatus,gapStep);
                 if(id==4) save(config^128);
                 if(id==7) tsl::changeTo<NamingMenu>(config,mp4);
                 if(id==8) save(config,countAlpha,true);
@@ -801,37 +909,16 @@ class Menu : public tsl::Gui {
         connectingSince=0;
         switchBackground(true);
     }
-    u64 saveStart=0,confirmed=0,packetTick=0;
-    u32 packet=0;
-    static u64 clockMs() { return armTicksToNs(armGetSystemTick())/1000000; }
-    bool pollAnimation() {
-        const auto now=clockMs();
-        if(!packetTick || now-packetTick>=25) {
-            packetTick=now;
-            if(R_FAILED(serviceDispatchOut(&server,31,packet))) {
-                saveStart=confirmed=packet=next=0;
-                return false;
-            }
-        }
-        const auto scene=packet&15;
-        if(!saveStart) return scene>=11 && scene<=15;
-        // Hold the spinner until finalization reports an actual outcome.
-        if(scene>=6 && scene<=8 && now-saveStart>=850 && !confirmed) confirmed=now;
-        if(confirmed && now-confirmed>=1800) {
-            serviceDispatch(&server,29);
-        } else if((scene>=5 && scene<=8) || now-saveStart<2000) {
-            return true;
-        }
-        saveStart=confirmed=packet=next=0;
-        return false;
+    static u64 clockMs() { return uiTime(); }
+    void lockSaving() {
+        action->isLocked=true;
+        action->setText(tr("Saving"));
+        action->setValue("");
     }
     bool drawAnimation(Renderer *r,int cx,int cy,bool compact) {
         const auto scene=packet&15;
         if(saveStart) {
-            const auto now=clockMs();
-            const unsigned seconds=scene>=5 && scene<=8?(packet>>11)&0xfffff:info.seconds;
-            menuCard::draw(r,cx,cy,confirmed?scene:5,seconds,int(now-saveStart),
-                           confirmed?int(now-confirmed):0,info.countdownAlpha,compact);
+            drawSave(r,cx,cy,compact,info.seconds,info.countdownAlpha);
             return true;
         }
         if(info.active==2 && scene>=11 && scene<=15) {
@@ -921,9 +1008,7 @@ public:
             if(ok && command==2) {
                 saveStart=clockMs();
                 packetTick=packet=confirmed=0;
-                action->isLocked=true;
-                action->setText(tr("Saving"));
-                action->setValue("");
+                lockSaving();
             }
             if(ok && command==4) {
                 packetTick=packet=0;
@@ -942,14 +1027,14 @@ public:
             if(saveStart || requestPending || (online && info.active)) {
                 notice(tr("Wait for recording and saving to finish"));
             } else if(online) {
-                tsl::changeTo<Settings>(info.config,info.countdownAlpha,info.format!=0);
+                tsl::changeTo<Settings>(info.config,info.countdownAlpha,info.format!=0,info.captureStatus,info.gapStep);
             } else if(!starting && coreAbsent()) {
                 omnirec::ini::Config cfg{};
                 if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) {
                     notice(tr("Cannot read settings"));
                 } else {
                     const u32 raw=omnirec::effective(cfg.recording.config,tsl::cfg::launchCombo,entryKeys());
-                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4);
+                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4,cfg.recording.replay,cfg.recording.gapStep);
                 }
             } else notice(starting?tr("Starting module…"):tr("Cannot read status"));
             return true;
@@ -1000,12 +1085,19 @@ public:
         return true;
     }
     void update() override {
-        if(online && (saveStart || info.active==2)) {
-            if(pollAnimation()) {
-                if(confirmed && (packet&15)>=7) action->setTextColor(errorInk());
-                if(confirmed) action->setText((packet&15)==6?tr("Saved"):(packet&15)==8?tr("No frames"):tr("Save failed"));
-                return;
+        const bool wasSaving=saveStart!=0;
+        menuHeartbeat(info.active!=0);
+        if(saveStart) {
+            if(!confirmed) lockSaving();
+            else {
+                if((packet&15)>=7) action->setTextColor(errorInk());
+                action->setText((packet&15)==6?tr("Saved"):(packet&15)==8?tr("No frames"):tr("Save failed"));
             }
+            return;
+        }
+        if(wasSaving) next=0;
+        if(online && info.active==2) {
+            if((packet&15)>=11) return;
             next=0;
         }
         if(launchWorker.joinable()) {
@@ -1041,8 +1133,8 @@ public:
         else if(starting) next=armGetSystemTick()+armNsToTicks(100000000);
         if(online && info.active==2) {
             packetTick=0;
-            pollAnimation();
-        } else packet=0;
+            menuHeartbeat(true);
+        }
         if((verified || previous) && !online) {
             absent=!running(Core) && !running(Launcher);
             diagnosticError=!starting && !absent && info.enabled;

@@ -10,6 +10,7 @@ uint32_t dotState();
 uint32_t menuPacket();
 uint64_t hudPacket();
 uint32_t shortcutConfig();
+bool captureHeld(bool shared,bool allowTap,bool& fast);
 void shortcutInput(bool down,bool completed);
 void openingMenu(bool opening);
 void menuFrame();

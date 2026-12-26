@@ -9,6 +9,8 @@ c++ -O2 -std=c++20 -I../stratosphere/sys-omnirec/source -I../overlay/source test
 ./test_features
 "$py" storage.py
 "$py" background.py
+"$py" capture_button.py
+"$py" bar_labels.py
 if [ -f ../stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp ]; then
     "$py" hot_update.py
 fi
