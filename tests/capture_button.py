@@ -3,22 +3,31 @@ from pathlib import Path
 import subprocess, tempfile
 source=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source/capture_button.hpp'
 body=source.read_text()
+early=(source.parents[3]/'launcher/source/early.cpp').read_text()
+boot=early[early.index('constinit MappingOwnership bootOwner'):early.index('void serve(void *)')]
+boot+=early[early.index('extern "C" void PrepareBootMapping'):early.index('extern "C" void MappingCounts')]
 with tempfile.TemporaryDirectory() as d:
+    (Path(d)/'boot_actual.hpp').write_text(boot)
+    (Path(d)/'boot_mapping.inc').write_text(Path(__file__).with_name('boot_mapping.inc').read_text())
     cpp=Path(d)/'capture.cpp'
     cpp.write_text('''
+#include "../../../mapping_result.h"
 #include <mutex>
+#include <atomic>
+#include <functional>
+#include <thread>
 #include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
 #include <cstring>
 #include <cstdio>
-#define OMNI_CONFIG_DIR "config/OmniRec"
+#include "omni_ini.hpp"
 using u32=unsigned;using s32=int;
 using HidsysUniquePadType=unsigned;
-struct HidsysUniquePadId{int id;};
+struct HidsysUniquePadId{uint64_t id;};
 struct BtdrvAddress{unsigned char address[6];};
-constexpr unsigned HidcfgDigitalButtonAssignment_Invalid=22,
+constexpr unsigned HidcfgDigitalButtonAssignment_Invalid=22,HidcfgDigitalButtonAssignment_CaptureButton=21,
  HidsysUniquePadType_Embedded=0,HidsysUniquePadType_LeftController=3,HidsysUniquePadType_FullKeyController=1;
 struct Config {unsigned hardware_button_capture=21,other=9;};
 struct Device{unsigned type;bool connected=true;Config map;};
@@ -42,8 +51,10 @@ struct FS {
 int sys=0,failPad=-1,ignored=-1;
 int hidsysInitialize(){++sys;return 0;}
 void hidsysExit(){--sys;}
+std::function<void()> duringScan;
 int hidsysGetUniquePadIds(HidsysUniquePadId* ids,int,int *n){
-    *n=0;for(int i=0;i<4;i++)if(dev[i].connected)ids[(*n)++]={i};return 0;
+    if(duringScan) duringScan();
+    *n=0;for(int i=0;i<4;i++)if(dev[i].connected)ids[(*n)++]={uint64_t(i)};return 0;
 }
 int hidsysGetUniquePadType(HidsysUniquePadId id,unsigned *type){*type=dev[id.id].type;return 0;}
 int hidsysGetUniquePadBluetoothAddress(HidsysUniquePadId id,BtdrvAddress* a){a->address[0]=id.id+1;return 0;}
@@ -54,6 +65,13 @@ int set(HidsysUniquePadId id,Config* c){
     if(ignored!=id.id)dev[id.id].map=*c;
     return 0;
 }
+bool customFlag=true,readFailure=false;
+int hidsysIsUsingCustomButtonConfig(HidsysUniquePadId,bool* out){*out=customFlag;return readFailure;}
+int isDefault(const Config* cfg,bool* out){
+    *out=cfg->hardware_button_capture==21 && cfg->other==9;return 0;
+}
+auto hidsysIsDefaultButtonConfigEmbedded=isDefault,hidsysIsDefaultButtonConfigLeft=isDefault,
+     hidsysIsDefaultButtonConfigFull=isDefault;
 using HidcfgButtonConfigEmbedded=Config;
 using HidcfgButtonConfigLeft=Config;
 using HidcfgButtonConfigFull=Config;
@@ -82,9 +100,10 @@ struct TimeSpan {static int FromMilliSeconds(int ms){return ms;}};
 namespace os {void SleepThread(int ms){assert(ms==60 && down);}}
 }
 int* hiddbgGetServiceSession(){assert(users==1);return &users;}
+std::function<void()> duringPulse;
 int serviceDispatchIn(int*,int cmd,u64 state){
     assert(cmd==131);
-    if(state){assert(!down);down=true;++pulses;}
+    if(state){assert(!down);down=true;++pulses;if(duringPulse) duringPulse();}
     else{down=false;++neutral;}
     return 0;
 }
@@ -106,7 +125,9 @@ int hiddbgDumpHdlsStates(HiddbgHdlsSessionId,HiddbgHdlsStateList* p){
 int hiddbgReleaseHdlsWorkBuffer(HiddbgHdlsSessionId){
     assert(--buffers==0);return 0;
 }
+#include "mapping_ownership.hpp"
 '''+body[body.index('namespace ams::'):]+'''
+#include "boot_mapping.inc"
 int main(){
     using Button=ams::mitm::applet::CaptureButton<FS>;
     Button button{};
@@ -121,6 +142,59 @@ int main(){
     assert(button.set(true,true) && files.empty());
     for(auto& device:dev)device.connected=true;
     assert(button.set(true,true) && left==22 && full==22);
+    bootTest::check();
+    assert(button.mappingResult({0})==MappingUnowned); // previously mapped to L
+    assert(button.mappingResult({1})==MappingUnsupported);
+    assert(button.mappingResult({3})==MappingUnowned); // disabled by user
+    assert(button.mappingResult({2})==MappingCaptureOnly && full==22);
+    // Force HOME to query while the periodic scan holds mappingLock.
+    auto scan=[&](MappingResult expected,bool disable=true) {
+        bool ran=false;
+        duringScan=[&]{
+            std::thread home([&]{
+                bool hit=false;
+                assert(button.mappingResult({2},&hit)==expected && hit==(expected!=MappingBusy));
+                assert(button.mappingResult({99},&hit)==MappingBusy && !hit);
+                if(disable) {
+                    assert(button.mappingResult({0},&hit)==MappingUnowned && hit);
+                    assert(button.mappingResult({1},&hit)==MappingUnsupported && hit);
+                }
+                ran=true;
+            });
+            home.join();
+        };
+        assert(button.set(disable,true) && ran);
+        duringScan={};
+    };
+    scan(MappingCaptureOnly);
+    dev[2].map.other=1;
+    assert(button.mappingResult({2})==MappingOther);
+    scan(MappingOther);
+    dev[2].map.other=9;
+    scan(MappingOther);
+    scan(MappingCaptureOnly);
+    dev[2].connected=false;
+    assert(button.mappingResult({2})==MappingDisconnected);
+    scan(MappingDisconnected);
+    dev[2].connected=true;
+    scan(MappingBusy); // absent from the last snapshot
+    scan(MappingCaptureOnly);
+    scan(MappingBusy,false); // shutdown clears cache before restoring mappings
+    assert(button.set(true));
+    dev[2].map.other=1;
+    assert(button.mappingResult({2})==MappingOther && dev[2].map.other==1);
+    dev[2].map.other=9;
+    dev[2].connected=false;
+    assert(button.mappingResult({2})==MappingDisconnected);
+    dev[2].connected=true;
+    readFailure=true;assert(button.mappingResult({2})==MappingReadError);readFailure=false;
+    customFlag=false;assert(button.mappingResult({2})==MappingNotCustom);customFlag=true;
+    assert(button.set(false) && button.mappingResult({2})==MappingInactive);
+    left=builtin=21;
+    assert(button.set(true) && button.mappingResult({0})==MappingCaptureOnly &&
+           button.mappingResult({3})==MappingCaptureOnly);
+    assert(button.set(false));left=6;builtin=22;
+    assert(button.set(true));
     assert(button.set(false) && left==6 && full==21 && files.empty());
     for(error=1;error<=3;error++) {
         assert(!button.set(true) && !users && !sys && !buffers && files.empty());
@@ -149,7 +223,20 @@ int main(){
     sample(390);assert(down);sample(391);assert(!down);
     // Exact boundary: press by 150 ms, release well after it. No screenshot.
     sample(600,true);sample(660);sample(810,true);sample(1000,true);
-    assert(pulses==1);sample(1130);assert(pulses==2 && down);
+    // Simulate HOME issuing 1271 on the service thread while command 131
+    // still has the input lock. Check both the mapped and unmodified pads.
+    bool checked=false;
+    duringPulse=[&]{
+        std::thread query([&]{
+            assert(button.mappingResult({2})==MappingCaptureOnly);
+            assert(button.mappingResult({1})==MappingUnsupported);
+            assert(button.mappingResult({0})==MappingUnowned);
+            checked=true;
+        });
+        query.join();
+    };
+    assert(pulses==1);sample(1130);assert(pulses==2 && down && checked);
+    duringPulse=nullptr;
     sample(2129,false,true);assert(down);sample(2130);assert(!down);
     mode=2;sample(2200);
     sample(2210,true);sample(2290);sample(2390,true);sample(2450);
@@ -219,4 +306,4 @@ int main(){
 ''')
     subprocess.run(['c++','-std=c++20','-I',source.parent,cpp,'-o',Path(d)/'test'],check=True)
     subprocess.run([Path(d)/'test'],check=True)
-print('Capture: single, double, triple, 100/150/180/400 ms boundaries, disabled replay, long holds, release retry, mapping, raw input, hotplug, user edits, write/readback failures, rollback and restart recovery OK')
+print('Capture: refresh contention, cache invalidation, cold boot ownership and handoff, concurrent HOME replay query, single, double, triple, 100/150/180/400 ms boundaries, disabled replay, long holds, release retry, mapping, raw input, hotplug, user edits, write/readback failures, rollback and restart recovery OK')

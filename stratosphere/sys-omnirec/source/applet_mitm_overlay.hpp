@@ -28,6 +28,8 @@ namespace ams::mitm::applet {
      * reading the file - it never ran) */
     void OverlayArm(bool on);
     bool OverlaysArmed();
+    void SubmitMenuPlane(const u8 *src,size_t size,bool right);
+    void CloseMenuPlane();
 
     /* the VIC side. The engines lend the overlays a buffer area the VIC can
      * read (cpu/dev), while they are up; Down waits for the source thread to

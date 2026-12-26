@@ -1,64 +1,102 @@
-<p align="center"><img src="overlay/icon.jpg" width="96" alt="OmniRec"></p>
+<p align="center"><img src="overlay/icon.jpg" width="88" alt="OmniRec"></p>
 <h1 align="center">OmniRec</h1>
-<p align="center">在 Nintendo Switch 上录制游戏与 HOME 菜单，直接保存到 SD 卡。</p>
-<p align="center"><b>简体中文</b> · <a href="README.en.md">English</a> · <a href="BUILD.md">构建与测试</a> · <a href="LICENSE">GPLv2</a></p>
+<p align="center">Hold Capture to record Nintendo Switch gameplay and the HOME menu directly to your SD card.</p>
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/do-kiss/OmniRec/releases">Download</a> · <a href="BUILD.md">Build and test</a> · <a href="https://github.com/do-kiss/OmniRec/issues">Report an issue</a></p>
 
-OmniRec 是为 Atmosphère 和 Ultrahand 开发的本地录屏插件。长按快捷键即可开始录制，再次长按停止并保存。录制过程中可以关闭菜单，通过屏幕边缘的计时胶囊查看进度。无需连接电脑或采集卡。
+![OmniRec on Switch, opening Recordings from the main screen and holding ZR to delete a recording](assets/readme/demo.gif)
 
-**开发版 0.9.44** 面向 Switch 系统 23.6.0、Atmosphère 1.12.3。不同游戏和系统界面的采集情况可能不同。重要录制前，请先录一段带声音的短片，确认回放正常。
+OmniRec is a screen recorder for Atmosphère and Ultrahand. Hold Capture to start recording, then hold it again to stop and save. Close the menu and a small timer stays on screen. By default, the timer stays out of your video. No PC or capture card is required.
 
-## 能录什么
+## Record your first clip
 
-- **长时间录制**　使用硬件 H.264 编码，可选 720p 或 1080p、30 或 60 FPS 上限和三档画质。实际规格取决于画面来源和系统资源。
-- **跨界面录制**　从游戏返回 HOME 时，采集会等待新画面的关键帧。编码参数兼容时继续写入同一文件。参数变化或文件达到约 3 GiB 时会分段，同次录制在列表中归为一条。
-- **声音与格式**　默认保存为 MKV，也可在「录制设置 → 录制与保存 → 视频格式」选择分片 MP4。开启录音时使用 48 kHz 双声道 PCM。部分播放器不支持 MP4 中的 PCM 音轨，遇到无声问题可换用 MKV。
-- **录制提示**　倒计时默认 3 秒，可关闭或设置为 1 至 5 秒。胶囊有六个位置，也可以关闭。倒计时与胶囊的透明度可分别调整。
-- **录制记录**　按录制开始日期分组，显示起止时间、时长和大小。可以在录制时管理以前的视频，当前录制的所有分段会暂时隐藏。
+1. Set up [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). Check compatibility on the [Releases page](https://github.com/do-kiss/OmniRec/releases), download the matching package and merge its `atmosphere`, `switch` and `config` folders into the root of your SD card.
+2. Start the console and open **OmniRec** in Ultrahand. If **sys-module** is off, select it and press **A**. Press **Y** to toggle auto-start independently. New installations have auto-start enabled.
+3. Select **Start recording** and **hold A for 0.8 seconds**. After the default three-second countdown, watch for the timer to start. You can also **hold Capture for 1.5 seconds** in a game without opening the menu.
+4. Hold Capture or the recording button again and wait for **Saved**. Press **→** on the main screen to open **Recordings**. Copy your videos from **`sdmc:/OmniRec/`** to a computer for playback.
 
-## 快速上手
+Capture support varies across games and system screens. Before a long session, try a short clip with sound, switch to HOME and back, then check the result.
 
-[下载 OmniRec-0.9.44.zip](https://github.com/do-kiss/OmniRec/releases/download/v0.9.44/OmniRec-0.9.44.zip) · [发布说明](https://github.com/do-kiss/OmniRec/releases/tag/v0.9.44)
+## Choose what appears in your video
 
-OmniRec 适用于 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 Ultrahand 打开 OmniRec，若「后台模块」处于关闭状态，选中它按 **A** 即可启动。默认开启开机自启，按 **Y** 可单独切换。
+Open **Recording settings → Visibility**. Each switch controls the saved video independently of what you see on screen. For example, when recording a tutorial, you can show viewers the OmniRec menu while keeping the timer to yourself.
 
-回到首页，长按 **A** 0.8 秒开始录制，再次长按即可停止并保存。
-
-## 常用操作
-
-| 位置 | 按键 | 操作 |
-| --- | --- | --- |
-| 首页录制按钮 | 长按 A 0.8 秒 | 开始录制或停止并保存 |
-| 录制快捷键 | 默认长按截图键 1.5 秒 | 开始或停止录制，打开 OmniRec 时会在界面内显示保存动画 |
-| 选用截图键时 | 单击 / 双击 | 截屏 / 保存系统回放（需游戏支持） |
-| 倒计时中 | 松开后再次长按 | 按满 0.5 秒暂停倒计时，继续按满触发时长取消，提前松开则继续 |
-| 后台模块 | A / Y | 切换当前运行状态 / 切换开机自启 |
-| 首页与录制记录 | → / ← | 前往录制记录 / 返回首页 |
-| 录制记录 | ZL / A | 切换时长与文件名 / 查看详情 |
-| 选中的录像 | 长按 ZR 0.8 秒，保持并按 A | 永久删除整条录像及其分段。确认前松开 ZR 可取消 |
-
-在「录制设置 → 录制快捷键」中，可将截图键保存回放设为禁用、双击或三击。默认双击，连击间隔为 180 ms，可按 10 ms 一格调整至 100–400 ms。间隔越长，单击截图等待越久。升级会保留已有快捷键。
-
-**截图键接管提醒**　后台启用且使用截图键快捷键时，OmniRec 会把系统中的截图键临时映射为“无效”，再读取原始按键。唤醒主机时系统可能提示按键分配已改变。要继续使用，请保留当前映射。要恢复原映射，请在手柄连接时换用组合键或关闭后台模块，再卸载或移除 SD 卡。
-
-菜单内开始录制时，倒计时留在首页。手动关闭菜单后，悬浮提示会接续显示。设置中的文件命名规则支持开始时间、结束时间、视频时长和起止时间。只有实际分段后才会添加序号。
-
-## 文件与排查
-
-| SD 卡路径 | 用途 |
+| On-screen element | Recorded by default |
 | --- | --- |
-| `/OmniRec/` | 录像。通过内部标识识别，同一目录内改名不影响分组 |
-| `/config/OmniRec/config.ini` | 录制、快捷键、提示、命名与列表偏好 |
-| `/config/OmniRec/lang/` | 14 种语言，跟随 Ultrahand |
-| `/config/OmniRec/launcher.txt`、`log.txt` | 启动器与采集核心日志 |
+| Ultrahand and other overlays | Yes, with one shared switch |
+| OmniRec menu | Yes |
+| Recording badge | No |
+| Volume bar, Quick settings and Power menu | Yes, with a separate switch for each |
 
-**关闭后台后内存没有马上恢复？** 标题显示的是系统内存池剩余容量。已有游戏或系统连接尚未释放时，核心会继续转发请求，连接清空后再退出。可先保存游戏进度并正常关闭游戏。
+| Visibility | Indicators |
+| :---: | :---: |
+| [![Five of the six visibility switches are on](assets/readme/visibility.jpg)](assets/readme/visibility.jpg) | [![Countdown, badge position and transparency controls](assets/readme/indicators.jpg)](assets/readme/indicators.jpg) |
 
-**提示采集冲突？** OmniRec 自带采集核心，与 Switch Frame Tap 共用同一采集服务。请只启用其中一套，并关闭另一套的自启动。
+To change what you see while recording, go to **Recording settings → Indicators**. Set a countdown of one to five seconds or turn it off. Place the timer at the left, center or right of either the top or bottom edge, or hide it. The timer and countdown have separate transparency controls. Closing the menu during a countdown lets it continue on screen.
 
-遇到问题请在 [Issues](https://github.com/do-kiss/OmniRec/issues) 提供系统、Atmosphère、Ultrahand 和 OmniRec 版本、使用场景、录制规格及复现步骤。请先删除日志中的个人信息。
+## Capture button and shortcuts
 
-## 作者与致谢
+![Shortcut settings with a 1.5-second hold and a 180 ms double-tap interval](assets/readme/shortcut.jpg)
 
-**忘忧 / dokiss** · [GPLv2](LICENSE)
+| Default input | Action |
+| --- | --- |
+| Tap Capture | Take a system screenshot |
+| Double-tap Capture | Save a system replay in supported games |
+| Hold Capture for 1.5 seconds | Start recording or stop and save |
+| Release and hold again during the countdown | Pause after 0.5 seconds. Keep holding to cancel or release early to resume |
 
-采集核心和内存辅助代码改编自 Tomas Uribe 的 [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap)。界面使用 [libultrahand](https://github.com/ppkantorski/libultrahand)，后台开关和内存显示参考并改编自 [ovl-sysmodules](https://github.com/ppkantorski/ovl-sysmodules)。其余来源及授权见 [NOTICE](NOTICE)。
+Under **Recording settings → Shortcut**, select a button combination or move the hold-time slider all the way left to disable the shortcut. When using Capture, you can choose a double tap, a triple tap or no replay action. The tap interval defaults to **180 ms** and ranges from 100 to 400 ms. A longer interval delays single-tap screenshots.
+
+> **Restore the Capture button before uninstalling.** While the module is running with Capture as its shortcut, OmniRec temporarily disables the system mapping and reads the button directly. If the console reports a mapping change, keep the mapping to continue using OmniRec. Before uninstalling, connect your controllers, switch to a button combination or turn off the module, then check that Capture works normally.
+
+## Picture, sound and filenames
+
+| Video and audio | Naming |
+| :---: | :---: |
+| [![High quality with 1080p and 60 FPS limits and audio enabled](assets/readme/video.jpg)](assets/readme/video.jpg) | [![Filename preview, time options, naming formats and prefix switch](assets/readme/naming.jpg)](assets/readme/naming.jpg) |
+
+- **Video** uses hardware H.264 encoding with three quality levels. Choose a resolution limit of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
+- **Audio and format** options include MKV by default and fragmented MP4. Audio is optional and uses 48 kHz stereo PCM. If your player cannot play PCM audio in MP4, try MKV.
+- **Filenames** can use the start time, end time, duration or both timestamps. Preview the Standard, Compact and Full formats and toggle the OmniRec prefix. A typical filename is `OmniRec-Start-20261227-012752.mkv`.
+- **Automatic splitting** keeps a session together across files. When you switch to HOME, OmniRec waits for a keyframe and continues in the same file if the encoding parameters match. A change in parameters or a file reaching about 3 GiB can start another part. Only split recordings get part numbers.
+
+## Find and delete recordings
+
+Press **→** on the main screen to open **Recordings** and **←** to return. The list groups sessions by start date and shows all parts of a session as one entry. Embedded IDs keep the parts together even if you rename them in the same folder. You can manage older videos while recording. The current session stays hidden until it ends.
+
+| Input | Action |
+| --- | --- |
+| **ZL** | Switch between duration and filename. Split recordings show the first filename |
+| **A** | View timestamps, duration, size and individual files |
+| **Hold ZR for 0.8 seconds** | Move the selected recording toward the bin. Release ZR before confirming to cancel |
+| **Keep holding ZR and press A** | Permanently delete the recording and all its parts |
+
+## Files and troubleshooting
+
+| SD card path | Contents |
+| --- | --- |
+| `/OmniRec/` | MKV or MP4 recordings |
+| `/config/OmniRec/config.ini` | Recording, shortcut, indicator, naming and list preferences |
+| `/config/OmniRec/lang/` | 14 languages, selected according to Ultrahand’s language |
+| `/config/OmniRec/log/` | Optional logs named by the local start time of each module session |
+
+<details>
+<summary><b>The module cannot start, or free memory does not recover immediately</b></summary>
+
+OmniRec and Switch Frame Tap use the same capture service. Run only one at a time and disable auto-start for the other.
+
+The header shows free system memory. When you turn the module off, a game or system process may still have an open connection. The core continues forwarding requests until those connections close. Save your progress and close the game to release its connections.
+
+</details>
+
+<details>
+<summary><b>Collect logs and report a problem</b></summary>
+
+Logging is off by default. Enable **Recording settings → Debug → Log** and reproduce the issue. When [filing a report](https://github.com/do-kiss/OmniRec/issues), include your firmware, Atmosphère, Ultrahand and OmniRec versions, recording settings and steps to reproduce the problem. Remove personal information before sharing logs.
+
+</details>
+
+## Credits
+
+**dokiss / 忘忧** · [GNU GPL v2](LICENSE) · [Build and test](BUILD.md)
+
+The capture core and memory helper are adapted from Tomas Uribe’s [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap). The overlay uses [libultrahand](https://github.com/ppkantorski/libultrahand) and adapts module controls and memory reporting from [ovl-sysmodules](https://github.com/ppkantorski/ovl-sysmodules). See [NOTICE](NOTICE) for additional credits and licensing details.

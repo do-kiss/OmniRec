@@ -80,8 +80,9 @@ public:
         this->m_maxWidth=0;
         const auto ink=this->m_flags.m_hasCustomTextColor?this->m_customTextColor:
             this->m_focused && ult::useSelectionText?tsl::selectedTextColor:tsl::defaultTextColor;
-        paintLine(r,layout::fit(r,title,room,23,23),this->getX()+19,
-            r->getVerticalCenterBaseline(this->getY(),this->m_listItemHeight,23),ink,since,97,647,scroll);
+        const auto line=layout::fit(r,title,room,23,FocusOnly?23:18);
+        paintLine(r,line,this->getX()+19,
+            r->getVerticalCenterBaseline(this->getY(),this->m_listItemHeight,line.font),ink,since,97,647,scroll);
     }
 };
 // Keep Ultrahand's slider geometry, selection and value rendering.

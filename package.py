@@ -64,7 +64,7 @@ def stage():
         for k,v in pack.items():
             assert v and v.count('{n}')==k.count('{n}'), (code,k)
             assert sorted(c for c in k if ord(c)>=0xe000 and ord(c)<=0xf8ff)==sorted(c for c in v if 0xe000<=ord(c)<=0xf8ff),(code,k)
-        labels.append([pack[k] for k in ('Saving','Saved','Save failed','No frames')])
+        labels.append([pack[k] for k in ('Saving','Saved','Save failed','No frames','Cancelled')])
         write(f'config/OmniRec/lang/{code}.json',data)
     digest=hashlib.sha256(json.dumps([codes,labels]).encode()).hexdigest()
     assert digest in (base/'launcher/source/hud_labels.h').read_text().splitlines()[0], 'Run assets/hud_labels.py'

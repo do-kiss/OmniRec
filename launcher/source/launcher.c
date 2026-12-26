@@ -151,6 +151,34 @@ static int AppendOthers(FsFileSystem *sd, char *text, size_t cap) {
     return len;
 }
 
+bool LauncherLogging(FsFileSystem *sd);
+// When the core cannot start there is no session file to receive diagnostics.
+static void LogLaunchFailure(FsFileSystem *sd,const char *text) {
+    if(R_FAILED(timeInitialize())) return;
+    u64 now=0;
+    TimeCalendarTime ct={0};
+    const bool ok=R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock,&now)) &&
+        R_SUCCEEDED(timeToCalendarTimeWithMyRule(now,&ct,NULL));
+    timeExit();
+    if(!ok) return;
+    fsFsCreateDirectory(sd,"/config/OmniRec/log");
+    for(unsigned i=0;i<10000;++i) {
+        char path[128],suffix[16]={0};
+        if(i) snprintf(suffix,sizeof suffix,"_%03u",i);
+        snprintf(path,sizeof path,"/config/OmniRec/log/launcher_%04u-%02u-%02u_%02u-%02u-%02u%s.txt",
+                 ct.year,ct.month,ct.day,ct.hour,ct.minute,ct.second,suffix);
+        const size_t len=strlen(text);
+        const Result rc=fsFsCreateFile(sd,path,len,0);
+        if(rc==MAKERESULT(2,2)) continue;
+        FsFile f;
+        if(R_SUCCEEDED(rc) && R_SUCCEEDED(fsFsOpenFile(sd,path,FsOpenMode_Write,&f))) {
+            fsFileWrite(&f,0,text,len,FsWriteOption_Flush);
+            fsFileClose(&f);
+        }
+        break;
+    }
+}
+
 static bool FrameTapBoot(FsFileSystem *sd) {
     const char *ids[]={"0100000000000C20","0100000000000C21"};
     for(unsigned i=0;i<2;i++) {
@@ -164,25 +192,28 @@ static bool FrameTapBoot(FsFileSystem *sd) {
     return false;
 }
 
-void Launcher(void) {
+void PrepareBootMapping(FsFileSystem *sd);
+void Launcher(bool warm) {
     FsFileSystem sd;
     const bool have_sd = R_SUCCEEDED(fsInitialize()) && R_SUCCEEDED(fsOpenSdCardFileSystem(&sd));
 
     /* the HOME menu up for 5 s, and the System group within 256 KB of where
      * it was 3 s ago (the boot program's ~7.2 MB is in) - or 2 minutes */
     const u64 t0 = UptimeMs();
+    const bool logging=have_sd && LauncherLogging(&sd);
     // Leave the System pool before Frame Tap evaluates its memory budget.
     if (t0<60000 && have_sd && FrameTapBoot(&sd)) {
-        WriteText(&sd,"/config/OmniRec/launcher.txt",
+        if(logging) LogLaunchFailure(&sd,
                   "result=capture-conflict\nFrame Tap has a boot entry; OmniRec did not start.\n");
         fsFsClose(&sd);
         fsExit();
         return;
     }
     FsDirEntryType entry;
-    const bool manual = t0 >= 60000 || (have_sd &&
+    const bool manual = warm || t0 >= 60000 || (have_sd &&
         fsFsGetEntryType(&sd, "/atmosphere/contents/420000000524543B/flags/boot2.flag", &entry)
             == MAKERESULT(2, 1)); // PathNotFound
+    if(!manual && have_sd) PrepareBootMapping(&sd);
     u64 t_menu = 0, t_still = t0;
     s64 cur = 0, lim = 0, last = -1;
     for (;;) {
@@ -215,6 +246,7 @@ void Launcher(void) {
     // Frame Tap boot entry even before its core has registered its services.
     const enum CaptureOwner owner=captureOwner(Running(FRAME_TAP_CORE) ||
         Running(FRAME_TAP_LAUNCHER) || (t0<60000 && have_sd && FrameTapBoot(&sd)));
+    bool started=false;
     if (Running(OMNIREC_TID)) {
         snprintf(text + len, sizeof(text) - len, "result=running\nIt was already running (started another way).\n");
     } else if (owner!=CaptureFree) {
@@ -228,7 +260,7 @@ void Launcher(void) {
         /* the module checks this to know it was started here, not at boot */
         char go[32];
         snprintf(go, sizeof(go), "%llu\n", (unsigned long long)UptimeMs());
-        if (have_sd) { WriteText(&sd, "/config/OmniRec/launch.txt", go); }
+        if (have_sd) { WriteText(&sd, "/config/OmniRec/launch.tmp", go); }
         Result rc = pmshellInitialize();
         u64 pid = 0;
         if (R_SUCCEEDED(rc)) {
@@ -236,12 +268,16 @@ void Launcher(void) {
             rc = pmshellLaunchProgram(0, &loc, &pid);
             pmshellExit();
         }
+        started=R_SUCCEEDED(rc);
+        if(!started && have_sd) fsFsDeleteFile(&sd,"/config/OmniRec/launch.tmp");
         snprintf(text + len, sizeof(text) - len, "result=%s\nStarted (rc=0x%x).\n", R_SUCCEEDED(rc) ? "started" : "failed", rc);
     }
     if (have_sd) {
-        const size_t used = strlen(text);
-        if (!Running(OMNIREC_TID)) AppendOthers(&sd, text + used, sizeof(text) - used);
-        WriteText(&sd, "/config/OmniRec/launcher.txt", text);
+        if(logging && !started && !Running(OMNIREC_TID)) {
+            const size_t used=strlen(text);
+            AppendOthers(&sd,text+used,sizeof(text)-used);
+            LogLaunchFailure(&sd,text);
+        }
         fsFsClose(&sd);
     }
     fsExit();

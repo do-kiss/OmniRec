@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 src=root/'stratosphere/sys-omnirec/source'
 overlay=root/'overlay/source'
 code=(src/'applet_mitm_net.cpp').read_text()
-switch=code[code.index('static bool backgroundBusy()'):code.index('Info snapshot()')]
+switch=code[code.index('static bool backgroundBusy()'):code.index('uint32_t configure(')]
 switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
 service=(src/'applet_mitm_service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
@@ -23,9 +23,15 @@ with tempfile.TemporaryDirectory() as td:
 #include "autostart.hpp"
 #include "omni_version.h"
 #include "menu.hpp"
+#include "overlay_config.hpp"
+using RecordingFile=omnirec::ini::OverlayFile;
+bool logging=false,writing=false;
+bool LogEnable(bool enabled){writing=enabled;return true;}
+void LogSession(bool enabled){LogEnable(enabled);}
+void LogEndSession(){LogEnable(false);}
 using namespace omnirec;
 std::atomic<uint32_t> settings{Default},countAlpha{20};
-std::atomic<bool> useMp4{false};
+std::atomic<bool> useMp4{false};std::atomic<uint8_t> recordedLayers{DefaultLayers};
 std::atomic<uint8_t> gapStep{DefaultGapStep};
 std::atomic<uint8_t> replayMode{1};bool captureFailed=false;
 namespace ams::mitm::applet { using ::settings; }
@@ -43,9 +49,10 @@ struct {
 } captureButton;
 #include <cstring>
 std::atomic<uint32_t> launchMask{},reservedKeys{};
-namespace ams::drain { bool committed=false,closed=false; void request(bool disable){closed=disable;} }
+namespace ams::drain { std::atomic<unsigned> connections{}; bool committed=false,closed=false; void request(bool disable){closed=disable;} }
 std::mutex mutex;
 std::atomic<bool> active{},pending{},g_tx_net{},keyRequest{true},background{true};
+std::atomic<uint64_t> cancelledAt{};
 std::atomic<unsigned> stopUntil{},menuCommand{},menuUntil{},finishScene{};
 std::atomic<bool> menuSave{};
 using u64=uint64_t;
@@ -53,7 +60,13 @@ unsigned clockMs=100,frames=0;
 unsigned nowMs(){return clockMs;}
 void LogLine(const char*){}
 void menuFrame(){++frames;}
-struct Recorder { struct Sink { void status(const char*){} } sink; } rec;
+struct Recorder {
+    struct Sink { char message[48]{}; unsigned previousBytes{}; unsigned position(){return 0;} void status(const char*){} } sink;
+    uint8_t recordingId[16]{}; bool opened=false,waiting=false; unsigned height{};
+} rec;
+unsigned duration(){return 1;}
+unsigned elapsed=0,available=0;
+std::atomic<unsigned> g_live_fps_x10{};
 '''+switch+'''
 constexpr u64 TeslaProgramId=0x420000000007E51Aull;
 namespace sm {
@@ -94,15 +107,26 @@ int main(){
     assert(flipBoot()==BootState::Error && background);
     fs::create_directories(fs::path(LAUNCH_DIR).parent_path());
     assert(bootState()==BootState::Off);
+    assert(!configure(ini::LogOn) && logging && writing);
+    assert(snapshot().enabled && !snapshot().active);
+    recordedLayers=0;
+    assert(snapshot().enabled && !snapshot().videoFlags);
+    recordedLayers=DefaultLayers;
+    assert(!setBackground(false) && logging && !writing);
+    assert(!snapshot().enabled && snapshot().videoFlags==(DefaultLayers<<1));
+    assert(!setBackground(true) && writing && snapshot().enabled);
+    assert(!configure(ini::LogOff) && !logging && !writing);
+    captureButton.stops=0;
+    keyRequest=true;
     for(auto busy:{&active,&pending,&g_tx_net}){
         *busy=true;
-        assert(setBackground(0)==1 && background);
+        assert(setBackground(0)==1 && background && snapshot().enabled && snapshot().busy);
         assert(flipBoot()==BootState::On && background && *busy);
         assert(flipBoot()==BootState::Off && background && *busy);
         *busy=false;
     }
     stopUntil=101;
-    assert(setBackground(0)==1 && background);
+    assert(setBackground(0)==1 && background && snapshot().enabled && snapshot().busy);
     assert(flipBoot()==BootState::On && background);
     stopUntil=100;
     assert(!setBackground(0) && ams::drain::closed && !background && !keyRequest && bootState()==BootState::On);
@@ -124,7 +148,12 @@ int main(){
     assert(configure(cap)==5 && captureFailed && !captureButton.blocked);
     captureButton.fail=false;
     assert(!configure(cap) && captureButton.blocked && !captureFailed);
-    assert(!configure(tapGapRequest(cap,14)) && gapStep==14 && replayMode==1);
+    assert(recordedLayers==DefaultLayers);
+    for(unsigned i=0;i<LayerCount;i++) {
+        assert(!configure(layerRequest(cap,VideoLayer(i),true)) && (recordedLayers&(1u<<i)));
+        assert(!configure(layerRequest(cap,VideoLayer(i),false)) && !(recordedLayers&(1u<<i)));
+    }
+    assert(!configure(tapGapRequest(cap,14)) && gapStep==14 && replayMode==1 && !recordedLayers);
     assert(!configure(withHoldStep(cap,0)) && !captureButton.blocked);
     assert(!configure(cap) && captureButton.blocked);
     assert(!configure(withMode(cap,2)) && !captureButton.blocked && replayMode==1);

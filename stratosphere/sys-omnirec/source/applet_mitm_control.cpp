@@ -1,4 +1,7 @@
 #include "hooks.hpp"
+#include "launcher_protocol.h"
+#include "drain.hpp"
+#include "../../../mapping_result.h"
 #include "applet_mitm_uvc.hpp"
 #include "applet_mitm_net.hpp"
 #include "applet_mitm_control.hpp"
@@ -17,7 +20,6 @@ namespace ams::mitm::applet {
     namespace {
 
         constexpr const char OffDir[]  = "sdmc:/config/OmniRec";
-        constexpr const char OffFile[] = "sdmc:/config/OmniRec/stream-off";
         constexpr const char ExclFile[] = "sdmc:/config/OmniRec/excluded.txt";
 
         /* the never-attach list: program ids, one per line in hex */
@@ -42,8 +44,46 @@ namespace ams::mitm::applet {
 
         class StreamControl {
             public:
+                Result AttachController(sf::Out<u32> out,u32 abi) {
+                    if(abi==OMNI_LAUNCH_ABI) drain::reconnectable=true;
+                    out.SetValue(OMNI_LAUNCH_ABI);
+                    R_SUCCEED();
+                }
                 Result Background(sf::Out<u32> out, u32 enable) {
                     out.SetValue(::omnirec::setBackground(enable));
+                    R_SUCCEED();
+                }
+                u32 mappingBusy=0,cacheHits=0,cacheHidden=0;
+                Result CaptureMapping(sf::Out<u32> out,u64 pad) {
+                    bool cached=false;
+                    const auto result=::omnirec::captureMapping(pad,cached);
+                    if(cached) {
+                        ++cacheHits;
+                        if(result==MappingCaptureOnly) ++cacheHidden;
+                    }
+                    if(result==MappingBusy) ++mappingBusy;
+                    out.SetValue(result);
+                    R_SUCCEED();
+                }
+                Result ProbeCounts(u64 ready,u64 status,u64 opens,u64 per,u64 any,u64 lastPer,u64 lastAny,u64 result,u64 boot) {
+                    constexpr const char *reasons[]={"unavailable","capture-only","inactive","busy","read-error","unsupported","unowned","other-mapping","not-custom","disconnected"};
+                    const unsigned last=unsigned(result);
+                    static bool reported=false;
+                    if(!reported) {
+                        reported=true;
+                        const unsigned loaded=boot&255,first=(boot>>8)&255;
+                        LogLine("mapping-boot: preload=%s queries=%u hidden=%u first=%s",
+                            loaded<std::size(reasons)?reasons[loaded]:"unknown",unsigned(boot>>16)&0xffffff,
+                            unsigned(boot>>40),first<std::size(reasons)?reasons[first]:"unknown");
+                    }
+                    LogLine("mapping-probe: ready_ms=%llu rc=0x%x HOME_at_ready=%u opens=%u 1271=%u last_ms=%llu 1272=%u last_ms=%llu hidden=%u busy_total=%u cache_hits=%u cache_hidden=%u last=%s",
+                        (unsigned long long)ready,unsigned(status),unsigned(status>>32),unsigned(opens),
+                        unsigned(per),(unsigned long long)lastPer,unsigned(any),(unsigned long long)lastAny,unsigned(result>>32),mappingBusy,cacheHits,cacheHidden,last<std::size(reasons)?reasons[last]:"unknown");
+                    R_SUCCEED();
+                }
+                Result MenuPixels(u32 right,const sf::InBuffer &pixels) {
+                    if(::omnirec::wantsMenuFrame() && right<=1)
+                        SubmitMenuPlane(pixels.GetPointer(),pixels.GetSize(),right!=0);
                     R_SUCCEED();
                 }
                 Result OpeningMenu(u32 opening) {
@@ -72,6 +112,7 @@ namespace ams::mitm::applet {
                     R_SUCCEED();
                 }
                 Result MenuAction(u32 command) {
+                    if(command==3) CloseMenuPlane();
                     ::omnirec::menuAction(command);
                     R_SUCCEED();
                 }
@@ -108,9 +149,6 @@ namespace ams::mitm::applet {
                     st.fps_x10      = g_live_fps_x10.load(std::memory_order_relaxed);
                     st.game_fps_x10 = g_live_game_fps_x10.load(std::memory_order_relaxed);
                     st.sessions     = g_live_sessions.load(std::memory_order_relaxed);
-                    st.shot_enabled = g_shot_enabled.load(std::memory_order_relaxed) ? 1 : 0;
-                    st.shots        = g_shot_count.load(std::memory_order_relaxed);
-                    st.shot_fails   = g_shot_fail.load(std::memory_order_relaxed);
                     st.app_tid      = g_app_tid.load(std::memory_order_relaxed);
                     st.app_excluded = g_app_excluded.load(std::memory_order_relaxed) ? 1 : 0;
                     out.SetValue(st);
@@ -118,21 +156,7 @@ namespace ams::mitm::applet {
                 }
 
                 Result SetEnabled(u8 on) {
-                    const bool en = on != 0;
-                    if (g_stream_enabled.exchange(en, std::memory_order_relaxed) == en) { R_SUCCEED(); }
-                    /* remembered across boots: the file's presence means off */
-                    /* M98: the rcs are logged - Run Z left stream-off on the card
-                     * after an ON, and this boot had said "on at boot" */
-                    Result r1 = ResultSuccess(), r2 = ResultSuccess();
-                    if (en) {
-                        r1 = fs::DeleteFile(OffFile);
-                    } else {
-                        r1 = fs::CreateDirectory(OffDir);
-                        r2 = fs::CreateFile(OffFile, 0);
-                    }
-                    LogLine("omrec: stream turned %s (%s rc=0x%x%s)", en ? "ON" : "OFF", en ? "delete stream-off" : "mkdir",
-                            r1.GetValue(), en ? "" : (R_SUCCEEDED(r2) ? ", create ok" : ", create FAILED"));
-                    if (!en && R_FAILED(r2)) { LogLine("omrec: create stream-off rc=0x%x", r2.GetValue()); }
+                    g_stream_enabled.store(on != 0, std::memory_order_relaxed);
                     R_SUCCEED();
                 }
 
@@ -262,15 +286,6 @@ namespace ams::mitm::applet {
         return false;
     }
 
-    void LoadStreamEnabled() {
-        fs::DirectoryEntryType t;
-        const Result r = fs::GetEntryType(std::addressof(t), OffFile);
-        const bool off = R_SUCCEEDED(r);
-        g_stream_enabled.store(!off, std::memory_order_relaxed);
-        LogLine("omrec: stream %s at boot (stream-off: rc=0x%x)%s", off ? "OFF" : "on", r.GetValue(),
-                off ? " - turn it on from the overlay or the manager" : "");
-    }
-
     void StartControlService() {
         const Result r = g_control_manager.RegisterObjectForServer(g_control_object.GetShared(), ControlServiceName, ControlMaxSessions);
         LogLine("omrec: control service rc=0x%x", r.GetValue());
@@ -284,35 +299,11 @@ namespace ams::mitm::applet {
     }
 
     namespace {
-        constexpr const char NeedHeadroomFile[] = "sdmc:/config/OmniRec/need_headroom";
-        constexpr const char HeadroomReadyFile[] = "sdmc:/config/SwitchU/ft_headroom_ready";
         constinit std::atomic<bool> g_need_headroom{false};
         constinit std::atomic<bool> g_headroom_acked{false};
         constinit std::atomic<u32> g_need_headroom_mb{0};
         constinit std::atomic<u32> g_headroom_free_kb{0};
 
-        void WriteNeedHeadroomFile(u32 need_mb) {
-            char buf[16];
-            const int n = std::snprintf(buf, sizeof(buf), "%u\n", need_mb);
-            if (n <= 0) { return; }
-            static_cast<void>(fs::CreateDirectory("sdmc:/config/OmniRec"));
-            static_cast<void>(fs::DeleteFile(NeedHeadroomFile));
-            if (R_FAILED(fs::CreateFile(NeedHeadroomFile, static_cast<s64>(n)))) { return; }
-            fs::FileHandle f;
-            if (R_FAILED(fs::OpenFile(std::addressof(f), NeedHeadroomFile, fs::OpenMode_Write))) { return; }
-            static_cast<void>(fs::WriteFile(f, 0, buf, static_cast<size_t>(n), fs::WriteOption::Flush));
-            fs::CloseFile(f);
-        }
-
-        void ClearNeedHeadroomFile() {
-            static_cast<void>(fs::DeleteFile(NeedHeadroomFile));
-            static_cast<void>(fs::DeleteFile(HeadroomReadyFile));
-        }
-
-        bool HeadroomReadyFilePresent() {
-            fs::DirectoryEntryType t;
-            return R_SUCCEEDED(fs::GetEntryType(std::addressof(t), HeadroomReadyFile));
-        }
     }
 
     bool HeadroomNeeded() {
@@ -327,7 +318,6 @@ namespace ams::mitm::applet {
         g_need_headroom.store(false, std::memory_order_relaxed);
         g_headroom_acked.store(false, std::memory_order_relaxed);
         g_need_headroom_mb.store(0, std::memory_order_relaxed);
-        ClearNeedHeadroomFile();
     }
 
     void HeadroomAck(u32 free_kb) {
@@ -341,13 +331,12 @@ namespace ams::mitm::applet {
         g_headroom_acked.store(false, std::memory_order_relaxed);
         g_need_headroom_mb.store(need_mb, std::memory_order_relaxed);
         g_need_headroom.store(true, std::memory_order_release);
-        WriteNeedHeadroomFile(need_mb);
         LogLine("omrec: NeedHeadroom %u MB - waiting up to %u ms for SwitchU", need_mb, timeout_ms);
 
         const u32 step = 50;
         u32 waited = 0;
         while (waited < timeout_ms) {
-            if (g_headroom_acked.load(std::memory_order_acquire) || HeadroomReadyFilePresent()) {
+            if (g_headroom_acked.load(std::memory_order_acquire)) {
                 LogLine("omrec: NeedHeadroom acknowledged after %u ms (free=%u KB)",
                         waited, g_headroom_free_kb.load(std::memory_order_relaxed));
                 break;

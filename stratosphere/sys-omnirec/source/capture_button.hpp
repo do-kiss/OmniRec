@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include "mapping_ownership.hpp"
 #include "applet_mitm_sm.hpp"
 #include "applet_mitm_log.hpp"
 
@@ -6,20 +8,11 @@ namespace ams::mitm::applet {
 // The only owned field is hardware_button_capture. Re-read everything else
 // before each write. A recovery slot is flushed before changing the controller.
 template<class FS>
-class CaptureButton {
-    static constexpr u32 Disabled=HidcfgDigitalButtonAssignment_Invalid;
-    struct Saved {
-        u64 key{};
-        u32 original{},check{};
-        bool valid() const {
-            return key && original<Disabled &&
-                check==(0x4f524350u^u32(key)^u32(key>>32)^original);
-        }
-    };
-    Saved saved[16]{};
+class CaptureButton : private MappingOwnership {
     bool loaded=false,sys=false,attached=false,requested=false;
-    unsigned failures=0;
-    bool armed=false,candidate=false,pulseFailed=false;
+    std::atomic<unsigned> failures{0};
+    std::atomic<bool> pulseFailed{false};
+    bool armed=false,candidate=false;
     u64 pressedAt=0;
     s32 pressCount=0;
     static constexpr u64 ReplayMs=1000;
@@ -59,14 +52,27 @@ class CaptureButton {
         releaseAt=now+(replay?ReplayMs:60);
         LogLine("capture: system %s requested, taps=%u",replay?"replay":"screenshot",replay?mode+1:1);
     }
-    os::SdkMutex inputLock;
+    // Only set() changes mapping ownership and opens/closes HID sessions.
+    // Input pulses use hid:dbg. A concurrent HOME query uses hid:sys and
+    // must not contend with the pulse that caused it.
+    os::SdkMutex inputLock,mappingLock,cacheLock;
+    // Never hold cacheLock across HID or filesystem calls. Replace the whole
+    // connected set at once, including negative verdicts for other controllers.
+    struct Snapshot {
+        struct Entry {u64 pad; MappingResult verdict;} entries[16]{};
+        unsigned count=0;
+        Entry* findPad(u64 pad) {
+            for(unsigned i=0;i<count;++i) if(entries[i].pad==pad) return &entries[i];
+            return nullptr;
+        }
+    } cache;
+    void publish(const Snapshot& next) {
+        std::scoped_lock guard(cacheLock);
+        cache=next;
+    }
     alignas(0x1000) u8 work[0x1000]{};
     HiddbgHdlsSessionId session{};
     HiddbgHdlsStateList pads{};
-    using Path=char[96];
-    void path(Path& out,unsigned i) {
-        std::snprintf(out,sizeof out,OMNI_CONFIG_DIR "/capture-%02u.restore",i);
-    }
     bool load() {
         if(loaded) return true;
         FS::prepare();
@@ -81,10 +87,6 @@ class CaptureButton {
         }
         loaded=true;
         return true;
-    }
-    int find(u64 key) const {
-        for(int i=0;i<16;i++) if(saved[i].key==key) return i;
-        return -1;
     }
     bool remember(int slot,u64 key,u32 original) {
         if(slot<0 || original>=Disabled) return false;
@@ -149,17 +151,10 @@ class CaptureButton {
             if(R_FAILED(hidsysGetUniquePadType(id,&type))) {ok=false;continue;}
             if(type!=HidsysUniquePadType_Embedded && type!=HidsysUniquePadType_LeftController &&
                type!=HidsysUniquePadType_FullKeyController) continue;
-            u64 key=(u64(type)+1)<<56;
-            if(type!=HidsysUniquePadType_Embedded) {
-                BtdrvAddress address{};
-                const auto addr=hidsysGetUniquePadBluetoothAddress(id,&address);
-                u64 mac=0;
-                for(auto b:address.address) mac=(mac<<8)|b;
-                if(R_FAILED(addr) || !mac || mac==0xffffffffffffULL) {
-                    LogLine("capture: no stable controller identity type=%u rc=0x%x",unsigned(type),addr);
-                    ok=false; continue;
-                }
-                key|=mac;
+            u64 key=0;
+            if(!identity(id,type,key)) {
+                LogLine("capture: no stable controller identity type=%u",unsigned(type));
+                ok=false; continue;
             }
             if(disable && find(key)<0) {
                 bool supported=false;
@@ -178,7 +173,14 @@ class CaptureButton {
                 ok&=change<HidcfgButtonConfigEmbedded>(id,key,disable,hidsysGetHidButtonConfigEmbedded,hidsysSetHidButtonConfigEmbedded);
         }
         if(requirePad && !found) LogLine("capture: no mappable controller, total=%d",n);
-        return ok && (found || !requirePad);
+        if(!ok || (requirePad && !found)) return false;
+        if(disable) {
+            Snapshot next{};
+            for(int i=0;i<n;++i)
+                next.entries[next.count++]={ids[i].id,inspect(ids[i])};
+            publish(next);
+        }
+        return true;
     }
     bool pending() const {
         for(const auto& entry:saved) if(entry.key) return true;
@@ -228,11 +230,31 @@ class CaptureButton {
         return true;
     }
 public:
+    MappingResult mappingResult(HidsysUniquePadId id,bool* cached=nullptr) {
+        if(cached) *cached=false;
+        std::unique_lock lk(mappingLock,std::try_to_lock);
+        if(failures>=3 || pulseFailed) return MappingInactive;
+        if(!lk.owns_lock()) {
+            std::scoped_lock guard(cacheLock);
+            const auto* entry=cache.findPad(id.id);
+            if(!entry) return MappingBusy;
+            if(cached) *cached=true;
+            return entry->verdict;
+        }
+        if(!requested || !sys || !attached) return MappingInactive;
+        const auto result=inspect(id);
+        // A live user edit or disconnect supersedes the previous refresh.
+        std::scoped_lock guard(cacheLock);
+        if(auto* entry=cache.findPad(id.id)) entry->verdict=result;
+        return result;
+    }
     // Called with the recorder mutex. No controller IPC on the normal path.
     bool active() const {return requested;}
     bool needsPoll() const {return requested || pending();}
     bool set(bool disable,bool refresh=false) {
         std::scoped_lock lk(inputLock);
+        std::scoped_lock mapping(mappingLock);
+        if(!disable || !requested) publish({});
         if(!load()) return false;
         if(disable && requested && !refresh) return true;
         if(disable) {
@@ -243,6 +265,7 @@ public:
                 return true;
             }
         }
+        publish({});
         releasePulse();
         resetTaps();
         const bool restored=!pending() || (open(false) && sync(false,false));

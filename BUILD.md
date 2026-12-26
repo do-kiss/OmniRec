@@ -1,6 +1,6 @@
 # Building OmniRec
 
-[简体中文](README.md) · [English](README.en.md)
+[English](README.md) · [简体中文](README.zh-CN.md)
 
 ## Toolchain
 
@@ -19,7 +19,7 @@ The build copies the required Atmosphère libraries into `libraries/` and patche
 
 ## Output
 
-`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.44-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. Only the launcher starts automatically.
+`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.64-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. Only the launcher starts automatically.
 
 | Component | Program ID | Role |
 | --- | --- | --- |

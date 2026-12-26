@@ -25,7 +25,8 @@ using Result=int;
 constexpr u64 Launcher=0x420000000524543Bull;
 constexpr int CaptureFree=0;
 Result app=MAKERESULT(15,1);
-bool core=true,b=true,c=true;
+bool core=true,b=true,c=true,resident=false;
+bool residentLauncher(bool wake){assert(!wake);return resident;}
 int pmdmntGetApplicationProcessId(u64*){return app;}
 bool processAbsent(u64 id){return id==Launcher?!b:!c;}
 bool coreAbsent(){return !core;}
@@ -36,13 +37,13 @@ struct Menu {
     bool previous=true,online=true,restartAfterExit=false,absent=false,attemptedRestart=false;
     bool requestPending=false,saveStart=false,updateError=false,packagesReady=false;
     int conflict=0,stops=0,starts=0;
-    u64 nextPackageCheck=0,connectingSince=0,time=50;
+    u64 nextPackageCheck=0,releaseSince=0,connectingSince=0,time=50;
     std::string updateStatus,liveVersion="0.9.27",moduleName;
     omnirec::Info info{};
     u64 clockMs(){return time;}
     void notice(const char*){updateError=true;}
     void switchBackground(bool on,bool upgrade=false){
-        if(on){assert(coreAbsent() && !b && !c);++starts;}
+        if(on){assert(coreAbsent() && (!b || resident) && !c);++starts;}
         else {++stops;info.enabled=false;restartAfterExit=upgrade;}
     }
 '''+body+'''
@@ -50,7 +51,7 @@ struct Menu {
 int main(int argc,char** argv) {
     using namespace omnirec::update;
     assert(supportsReload("0.9.27") && supportsReload("0.9.23"));
-    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.45") &&
+    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.65") &&
            !supportsReload("0.9.2x") && !supportsReload("0.9.22"));
     Menu m;
     m.info.enabled=1;
@@ -77,6 +78,23 @@ int main(int argc,char** argv) {
     b=false;m.updateRuntime();assert(!m.starts);
     c=false;m.updateRuntime();m.updateRuntime();
     assert(m.starts==1 && m.stops==1 && !m.restartAfterExit);
+    b=true;
+    Menu missing;missing.liveVersion="0.9.63";
+    std::strcpy(missing.info.status,"Recording");
+    missing.info.active=1;missing.updateRuntime();
+    assert(missing.info.enabled && !missing.stops);
+    missing.info={};std::strcpy(missing.info.status,"Ready");missing.updateRuntime();
+    assert(missing.stops==1 && missing.restartAfterExit);
+    Menu parked;parked.liveVersion="0.9.63";
+    std::strcpy(parked.info.status,"Module off");parked.updateRuntime();
+    assert(!parked.info.enabled && !parked.stops && !parked.starts);
+    Menu legacy;legacy.liveVersion="0.9.54";legacy.info.enabled=0;
+    legacy.updateRuntime();legacy.time+=3100;legacy.updateRuntime();
+    assert(legacy.updateError && !legacy.starts && !legacy.stops);
+    Menu warm;warm.previous=false;warm.online=false;warm.restartAfterExit=true;
+    warm.absent=true;warm.updateRuntime();assert(!warm.starts);
+    resident=true;warm.updateRuntime();warm.updateRuntime();
+    assert(warm.starts==1 && !warm.restartAfterExit);
     Menu disabled;disabled.updateRuntime();assert(!disabled.starts && !disabled.stops);
     Menu blocked;blocked.restartAfterExit=true;blocked.previous=false;blocked.absent=true;
     blocked.conflict=1;blocked.updateRuntime();assert(!blocked.starts);

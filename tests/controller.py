@@ -24,7 +24,7 @@ struct Recorder { struct Sink { void status(const char* text){assert(!strcmp(tex
 u64 clockMs=100;
 u64 nowMs(){return clockMs;}
 '''+excerpt('constinit std::atomic<bool> background','constinit std::atomic<u32> reservedKeys')+
-excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t scenePacket(', 'void menuFrame()')+excerpt('void shortcutInput(', '\n}\n\nnamespace ams::mitm::applet')+'''
+excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t cancelPacket(', 'void menuFrame()')+excerpt('void shortcutInput(', '\n}\n\nnamespace ams::mitm::applet')+'''
 }
 namespace ui {
 using namespace omnirec;
@@ -39,6 +39,22 @@ int server;
 int main(){
     using namespace omnirec;
     assert(controllerState()==0);
+    recordedLayers=0;
+    active=true;
+    assert(!wantsMenuFrame() && !(menuPacket()>>31) && !videoBadge());
+    recordedLayers=layerBit(VideoLayer::Badge);
+    current=Default|256; firstFrameMs=50;
+    assert(videoBadge() && !dotWanted && !wantsMenuFrame());
+    current=withTransparency(current,100); assert(!videoBadge());
+    current=Default; firstFrameMs=0;
+    recordedLayers=DefaultLayers;
+    ui::menuHeartbeat(true);
+    assert(ui::sendMenuPixels && !ui::saveStart && !hudPacket());
+    active=false;
+    ui::packetTick=0; menuUntil=0; menuWatching=false;
+    ui::menuHeartbeat(true);
+    assert(!ui::sendMenuPixels);
+    ui::packetTick=0; menuUntil=0; menuWatching=false;
     menuAction(1);
     assert(!menuCommand);
     background=true;
@@ -177,7 +193,21 @@ int main(){
     };
     auto left=[&](){return (menuPacket()>>11)&8191;};
     auto cancelled=[&](){
-        assert(!pending && !deadline.until(clockMs) && !active && !menuCommand && !stopUntil && !menuPacket());
+        assert(!pending && !deadline.until(clockMs) && !active && !menuCommand && !stopUntil);
+        const auto packet=menuPacket();
+        assert((packet&15)==10 && (packet>>24)==0 && ((packet>>4)&127)==countAlpha);
+        clockMs+=320;
+        menuAction(3);
+        assert(controllerState()==2 && (hudPacket()&15)==10 && ((hudPacket()>>24)&255)==64);
+        clockMs+=380;
+        const auto still=menuPacket();
+        assert((still>>24)==140);
+        clockMs+=625;
+        assert(menuPacket()==still);
+        clockMs+=540;
+        assert((menuPacket()>>24)==248 && !hudPacket());
+        clockMs+=10;
+        assert(!menuPacket());
     };
     begin(1000);menuAction(5);
     clockMs+=499;menuAction(6);

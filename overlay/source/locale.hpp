@@ -13,8 +13,8 @@ static void initializeLocale() {
     menuCard::hudLanguage=lang;
     std::unique_lock lock(tsl::gfx::s_translationCacheMutex);
     translations.swap(ult::translationCache);
-    if(chinese && translations.empty())
-        ult::parseJsonToMap(OMNI_CONFIG_DIR "/lang/"+std::string(lang==1?"zh-cn":"zh-tw")+".json",translations);
+    if((chinese || lang==0) && translations.empty())
+        ult::parseJsonToMap(OMNI_CONFIG_DIR "/lang/"+std::string(lang==0?"en":lang==1?"zh-cn":"zh-tw")+".json",translations);
 }
 static const char *tr(const char *key) {
     auto it=translations.find(key);

@@ -56,6 +56,7 @@
 #include "applet_mitm_overlay.hpp"
 #include "applet_mitm_teslageo.hpp"
 #include "vic40_config.hpp"
+#include "video_badge.hpp"
 
 namespace ams::mitm::applet {
 
@@ -110,7 +111,9 @@ namespace ams::mitm::applet {
         constexpr size_t BigBuf = 6 * QsRow;                    /* 1392 KB; Tesla uses 1344 of it */
         constexpr size_t OffBar[2]   = { 0, BarBytes };
         constexpr size_t OffBig[2]   = { 2 * BarBytes, 2 * BarBytes + BigBuf };
-        constexpr size_t AreaNeeded  = 2 * BarBytes + 2 * BigBuf;
+        constexpr size_t BadgeOffset = 2 * BarBytes + 2 * BigBuf;
+        constexpr size_t AreaNeeded = BadgeOffset + 2 * video_badge::Bytes;
+        constinit std::atomic<u32> g_badge_pub{0};
         /* a full-screen overlay (the power menu) at half size: 640x360, 40
          * GOB columns x 3 block rows (384) */
         constexpr u32 FsW = 640, FsH = 360, FsCols = 40;
@@ -120,7 +123,7 @@ namespace ams::mitm::applet {
         static_assert(TeslaWideMaxSrc <= TeslaSrcBuf, "a wide Tesla band fits CachedTeslaIn");
         static_assert(TeslaWideMaxDst <= BigBuf, "a wide Tesla band fits a big buffer");
         static_assert((TeslaWideMaxCols + 13) / 14 <= 6, "a wide band's 14-column chunks fit g_tesla_held");
-        static_assert(AreaNeeded <= 0x330000, "the overlays must fit the VIC output buffer past the self-tests' 64 KB");
+        static_assert(AreaNeeded <= 0x380000, "the overlays must fit the VIC output buffer past the self-tests' 64 KB");
         /* the cached working memory: the bar's corner, one of Tesla's buffers
          * (or a row of the panel), a block row converted, the conversion's
          * tables */
@@ -569,7 +572,51 @@ namespace ams::mitm::applet {
         constinit bool g_tesla_held_valid[2] = {};
         constinit bool g_tesla_was_wide = false;   /* the last look streamed a wide band */
         constinit u32 g_tesla_rows = 0;
+        // Reuse the two VIC input surfaces. A direct menu frame is tagged
+        // separately so a later Tesla present cannot revive a closed menu.
+        constexpr u32 MenuPlane=4, MenuRight=8;
+        constinit std::atomic<u64> g_menu_tick{0};
+        bool g_tables_ready=false;
+        void PublishTesla(const u8 *in,bool wide,u32 cols,u32 width,u32 nchunks,const u32 *rh,
+                          u32 h,bool mode_changed,u64 now,u32 flags) {
+            u8 *out=g_cached+CachedTeslaOut;
+            const u32 pub = g_tesla_pub.load(std::memory_order_relaxed);
+            if (!mode_changed && (pub & (2u|MenuPlane|MenuRight)) == flags && h == g_tesla_hash) { return; }
+            g_tesla_busy_until = now + UINT64_C(1000000000);
+            const u32 di = (pub & 2) ? ((pub & 1) ^ 1) : 0;
+            u8 *dst = g_area + OffBig[di];
+            for (u32 c = 0; c < nchunks; ++c) {
+                if (g_tesla_held_valid[di] && g_tesla_held[di][c] == rh[c]) { continue; }   /* that buffer has this strip already */
+                if (wide) {
+                    /* one band, 2 * cols RGBA8 GOB columns side by side */
+                    const u32 col0 = c * 14, nc = cols - col0 < 14 ? cols - col0 : 14;
+                    ConvertTeslaCols(in + col0 * BlockBytes, out, nc);
+                    const size_t off = static_cast<size_t>(2 * col0) * BlockBytes, len = static_cast<size_t>(2 * nc) * BlockBytes;
+                    std::memcpy(dst + off, out, len);
+                    armDCacheFlush(dst + off, len);
+                } else {
+                    ConvertTeslaCols(in + c * TeslaSrcRow, out, 14);
+                    std::memcpy(dst + c * TeslaDstRow, out, TeslaDstRow);
+                    armDCacheFlush(dst + c * TeslaDstRow, TeslaDstRow);
+                }
+                g_tesla_held[di][c] = rh[c];
+                ++g_tesla_rows;
+            }
+            /* a wide band is drawn 1280 wide at the top (a 1920 one scaled to fit) */
+            g_tesla_dim[di] = wide ? TeslaDim{ width, TeslaWideH, 1280, width > 1280 ? TeslaWideH * 1280 / width : TeslaWideH }
+                                   : TeslaDim{ TeslaW, TeslaH, TeslaW, TeslaH };
+            g_tesla_held_valid[di] = true;
+            g_tesla_hash = h;
+            g_tesla_pub.store(di | flags, std::memory_order_release);
+            ++g_tesla_frames;
+        }
+
         void StepTesla() {
+            if(g_tesla_pub.load() & MenuPlane) {
+                if(AgoNs(g_menu_tick.load())<TeslaHoldNs) return;
+                g_tesla_pub=0;
+                g_tesla_held_valid[0]=g_tesla_held_valid[1]=false;
+            }
             const u64 age = AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed));
             if (age > UINT64_C(2000000000)) {
                 if (g_tesla.h != svc::InvalidHandle) { Detach(g_tesla, "it stopped presenting"); }
@@ -717,40 +764,27 @@ namespace ams::mitm::applet {
                     }
                 }
             } else { g_tesla_empty = 0; }
-            const u32 pub = g_tesla_pub.load(std::memory_order_relaxed);
-            if (!mode_changed && (pub & 2) && h == g_tesla_hash) { return; }
-            g_tesla_busy_until = now + UINT64_C(1000000000);
-            const u32 di = (pub & 2) ? ((pub & 1) ^ 1) : 0;
-            u8 *dst = g_area + OffBig[di];
-            for (u32 c = 0; c < nchunks; ++c) {
-                if (g_tesla_held_valid[di] && g_tesla_held[di][c] == rh[c]) { continue; }   /* that buffer has this strip already */
-                if (wide) {
-                    /* one band, 2 * cols RGBA8 GOB columns side by side */
-                    const u32 col0 = c * 14, nc = geo.cols - col0 < 14 ? geo.cols - col0 : 14;
-                    ConvertTeslaCols(in + col0 * BlockBytes, out, nc);
-                    const size_t off = static_cast<size_t>(2 * col0) * BlockBytes, len = static_cast<size_t>(2 * nc) * BlockBytes;
-                    std::memcpy(dst + off, out, len);
-                    armDCacheFlush(dst + off, len);
-                } else {
-                    ConvertTeslaCols(in + c * TeslaSrcRow, out, 14);
-                    std::memcpy(dst + c * TeslaDstRow, out, TeslaDstRow);
-                    armDCacheFlush(dst + c * TeslaDstRow, TeslaDstRow);
-                }
-                g_tesla_held[di][c] = rh[c];
-                ++g_tesla_rows;
-            }
-            /* a wide band is drawn 1280 wide at the top (a 1920 one scaled to fit) */
-            g_tesla_dim[di] = wide ? TeslaDim{ geo.w, TeslaWideH, 1280, geo.w > 1280 ? TeslaWideH * 1280 / geo.w : TeslaWideH }
-                                   : TeslaDim{ TeslaW, TeslaH, TeslaW, TeslaH };
-            g_tesla_held_valid[di] = true;
-            g_tesla_hash = h;
-            g_tesla_pub.store(di | 2u, std::memory_order_release);
-            ++g_tesla_frames;
+            PublishTesla(in,wide,geo.cols,geo.w,nchunks,rh,h,mode_changed,now,2u);
+        }
+
+        // Only update the timer on a second/position change. The overlay
+        // worker has exclusive access to the existing Tesla conversion cache.
+        void StepBadge() {
+            static_assert(video_badge::Bytes<=TeslaSrcBuf);
+            const u32 key=::omnirec::videoBadge();
+            const u32 old=g_badge_pub.load(std::memory_order_relaxed);
+            if(!key) { if(old) g_badge_pub=0; return; }
+            if((old&~video_badge::Page)==key) return;
+            const u32 page=(old&video_badge::Page)?0u:video_badge::Page;
+            u8 *dst=g_area+BadgeOffset+(page?video_badge::Bytes:0);
+            video_badge::render(g_cached+CachedTeslaIn,key);
+            std::memcpy(dst,g_cached+CachedTeslaIn,video_badge::Bytes);
+            armDCacheFlush(dst,video_badge::Bytes);
+            g_badge_pub.store(key|page,std::memory_order_release);
         }
 
         void OverlayThread(void *) {
             for (u32 a = 1; a < 256; ++a) { g_inv[a] = (255u << 16) / a; }
-            bool tables = false;
             for (u32 y = 0; y < 8; ++y) {
                 for (u32 x = 0; x < 32; ++x) { g_src_off[y][x] = static_cast<u16>(GobOffset(x * 2, y)); }
                 for (u32 x = 0; x < 16; ++x) { g_dst_off[y][x] = static_cast<u16>(GobOffset(x * 4, y)); }
@@ -768,10 +802,10 @@ namespace ams::mitm::applet {
                     if (!g_area_up.load(std::memory_order_relaxed) || !g_calibrated.load(std::memory_order_relaxed)) {
                         if (g_od.h != svc::InvalidHandle) { Detach(g_od, "not streaming"); }
                         if (g_tesla.h != svc::InvalidHandle) { Detach(g_tesla, "not streaming"); }
-                        tables = false;
+                        g_tables_ready = false;
                         continue;
                     }
-                    if (!tables) {
+                    if (!g_tables_ready) {
                         /* c * 255 / a for 4-bit c and a (the cached memory is new with each engine setup) */
                         u16 *rg = reinterpret_cast<u16 *>(g_cached + CachedLutRg);
                         u8 *bl = g_cached + CachedLutB;
@@ -780,7 +814,7 @@ namespace ams::mitm::applet {
                             for (u32 v = 0; v < 256; ++v) { rg[a4 * 256 + v] = static_cast<u16>(un(v & 15) | (un(v >> 4) << 8)); }
                             for (u32 v = 0; v < 16; ++v) { bl[a4 * 16 + v] = static_cast<u8>(un(v)); }
                         }
-                        tables = true;
+                        g_tables_ready = true;
                     }
                     const u64 t0 = NowNs();
                     if ((tick % 10) == 0) {
@@ -789,9 +823,11 @@ namespace ams::mitm::applet {
                     /* the panels: 20 looks a second */
                     if ((tick % 5) == 0 && g_od.h != svc::InvalidHandle) { StepPanels(); }
                     StepTesla();   /* it keeps its own pace */
+                    StepBadge();
                     g_work_ns += NowNs() - t0;
                 }
                 if (NowNs() >= minute) {
+                    std::scoped_lock lk(g_area_lock);
                     minute = NowNs() + UINT64_C(60000000000);
                     if (g_bar_copies != 0 || g_tesla_frames != 0 || g_qs.copies != 0 || g_fs.copies != 0) {
                         LogLine("overlays: last minute - volume bar copied %u times, quick settings %u (%u looks caught it being drawn), full-screen %u (%u), Tesla %u frames (%u of their 128-row strips or 14-column chunks converted), %llu ms of work",
@@ -831,6 +867,27 @@ namespace ams::mitm::applet {
 
     bool OverlaysArmed() { return g_armed; }
 
+    void CloseMenuPlane() { g_menu_tick.store(0); }
+
+    void SubmitMenuPlane(const u8 *src,size_t size,bool right) {
+        if(!src || size!=TeslaSrcBuf) return;
+        std::unique_lock lk(g_area_lock,std::try_to_lock);
+        if(!lk.owns_lock() || !g_tables_ready || !g_calibrated || !g_area_up ||
+           g_qs_active || g_fs_active) return;
+        const auto pub=g_tesla_pub.load();
+        if(!(pub&MenuPlane)) {
+            g_tesla_held_valid[0]=g_tesla_held_valid[1]=false;
+            LogLine("overlays: OmniRec menu 448x720 (%s)",right?"right":"left");
+        }
+        u32 hashes[6],h=2166136261u;
+        for(u32 i=0;i<6;i++) {
+            hashes[i]=Fnv(src+i*TeslaSrcRow,TeslaSrcRow);
+            h=(h^hashes[i])*16777619u;
+        }
+        PublishTesla(src,false,14,TeslaW,6,hashes,h,false,NowNs(),2u|MenuPlane|(right?MenuRight:0u));
+        g_menu_tick.store(armGetSystemTick());
+    }
+
     void OverlaySetCalibrated(bool ok) {
         g_calibrated.store(ok, std::memory_order_relaxed);
         if (!ok) { LogLine("overlays: OFF for this boot - the blend check failed"); }
@@ -839,8 +896,10 @@ namespace ams::mitm::applet {
     void OverlayAreaUp(u8 *cpu, u32 dev, size_t size, u8 *cached, size_t cached_size) {
         if (!g_armed || cpu == nullptr || dev == 0 || size < AreaNeeded || cached == nullptr || cached_size < CachedNeeded) { return; }
         std::scoped_lock lk(g_area_lock);
+        g_tables_ready=false;
         g_area = cpu;
         g_cached = cached;
+        g_badge_pub=0;
         g_area_dev.store(dev, std::memory_order_relaxed);
         g_bar_pub.store(0, std::memory_order_relaxed);
         g_tesla_pub.store(0, std::memory_order_relaxed);
@@ -860,6 +919,7 @@ namespace ams::mitm::applet {
         g_area_up.store(false, std::memory_order_relaxed);
         g_area = nullptr;
         g_cached = nullptr;
+        g_badge_pub=0;
         g_area_dev.store(0, std::memory_order_relaxed);
         g_bar_pub.store(0, std::memory_order_relaxed);
         g_tesla_pub.store(0, std::memory_order_relaxed);
@@ -874,28 +934,42 @@ namespace ams::mitm::applet {
         const u32 dev = g_area_dev.load(std::memory_order_relaxed);
         if (dev == 0) { return 0; }
         u32 n = 0;
+        using ::omnirec::VideoLayer;
+        using ::omnirec::recordsLayer;
         const u32 fp = g_fs_pub.load(std::memory_order_acquire);
         const u32 qp = g_qs_pub.load(std::memory_order_acquire);
         const u32 tp = g_tesla_pub.load(std::memory_order_acquire);
-        if (n < max && g_fs_active.load(std::memory_order_relaxed) && (fp & 2)) {
+        if (n < max && recordsLayer(VideoLayer::Power) && g_fs_active.load(std::memory_order_relaxed) && (fp & 2)) {
             out[n++] = { dev + static_cast<u32>(OffBig[fp & 1]), FsW, FsH, vic::PIXFMT_A8R8G8B8, 0, 0, 1280, 720 };
             static bool said = false;
             if (!said) { said = true; LogLine("overlays: a full-screen one (the power menu) is in the stream (first frame)"); }
-        } else if (n < max && g_qs_active.load(std::memory_order_relaxed) && (qp & 2)) {
+        } else if (n < max && recordsLayer(VideoLayer::Quick) && g_qs_active.load(std::memory_order_relaxed) && (qp & 2)) {
             out[n++] = { dev + static_cast<u32>(OffBig[qp & 1]), QsW, QsH, vic::PIXFMT_A8R8G8B8, QsX, 0, QsW, QsH };
             static bool said = false;
             if (!said) { said = true; LogLine("overlays: the quick settings are in the stream (first frame)"); }
-        } else if (n < max && (tp & 2) && AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed)) < TeslaHoldNs) {
+        } else if(tp & MenuPlane) {
+            const auto tick=g_menu_tick.load();
+            if(n<max && tick && ::omnirec::wantsMenuFrame() && AgoNs(tick)<TeslaHoldNs)
+                out[n++]={dev+static_cast<u32>(OffBig[tp&1]),TeslaW,TeslaH,vic::PIXFMT_A8R8G8B8,
+                          (tp&MenuRight)?1280-TeslaW:0u,0,TeslaW,TeslaH};
+        } else if (n < max && recordsLayer(VideoLayer::Overlays) && (tp & 2) && AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed)) < TeslaHoldNs) {
             const TeslaDim &td = g_tesla_dim[tp & 1];
             out[n++] = { dev + static_cast<u32>(OffBig[tp & 1]), td.w, td.h, vic::PIXFMT_A8R8G8B8, 0, 0, td.dw, td.dh };
             static bool said = false;
             if (!said) { said = true; LogLine("overlays: Tesla is in the stream (first frame)"); }
         }
         const u32 bp = g_bar_pub.load(std::memory_order_acquire);
-        if (n < max && (bp & 2) && AgoNs(g_bar_change_tick.load(std::memory_order_relaxed)) < BarHoldNs) {
+        if (n < max && recordsLayer(VideoLayer::Volume) && (bp & 2) && AgoNs(g_bar_change_tick.load(std::memory_order_relaxed)) < BarHoldNs) {
             out[n++] = { dev + static_cast<u32>(OffBar[bp & 1]), BarW, BarH, vic::PIXFMT_A8R8G8B8, 0, 0, BarW, BarH };
             static bool said = false;
             if (!said) { said = true; LogLine("overlays: the volume bar is in the stream (first frame)"); }
+        }
+        const auto badge=g_badge_pub.load(std::memory_order_acquire);
+        if(n<max && badge && ::omnirec::videoBadge()) {
+            const auto pos=video_badge::position(badge);
+            const auto offset=BadgeOffset+((badge&video_badge::Page)?video_badge::Bytes:0);
+            out[n++]={dev+static_cast<u32>(offset),video_badge::Width,video_badge::Height,
+                      vic::PIXFMT_A8R8G8B8,pos.x,pos.y,203,50};
         }
         return n;
     }

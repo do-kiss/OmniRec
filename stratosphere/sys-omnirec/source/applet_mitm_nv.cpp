@@ -166,13 +166,14 @@ namespace ams::mitm::applet {
         /* M63: 3.5 MB so a full 1920x1080 NV12 frame (3,110,400 B) fits, which
          * is both the widest useful VIC output and exactly what NVENC wants as
          * input. */
-        constexpr size_t VicDstSize = 0x340000;  /* linear output            */
+        constexpr size_t VicDstSize = 0x390000;  /* output and double-buffered overlay planes */
         constexpr size_t VicSrcSize = 0x10000;   /* a SOURCE WE OWN, for the self-blit */
         /* A fixed 8 MB request was refused with os::ResultOutOfMemory (0x1003):
          * a sysmodule's heap is capped well below that. Ask for the largest the
          * process will actually grant rather than guessing, and size the capture
          * to whatever we get. 2 MB granularity is the AllocateMemoryBlock unit. */
-        constexpr size_t VicBufsEnd  = 0x360000;  /* cfg+cmd+dst+src all live below this */
+        constexpr size_t VicSrcOff = 0x10000 + VicDstSize;
+        constexpr size_t VicBufsEnd = VicSrcOff + VicSrcSize;  /* cfg+cmd+dst+src all live below this */
         /* v0.7.10: the dmnt:cht bounce used to be 2 MB of .bss for the whole
          * boot, in the Applet pool the browser applets need nearly all of
          * (2210-1024); it now sits here, taken when a viewer first connects.
@@ -214,12 +215,9 @@ namespace ams::mitm::applet {
         constinit u8       *g_vic_dst_buf = nullptr;
         constinit u8       *g_vic_src_buf = nullptr;
         constinit u8       *g_ind_buf     = nullptr;
-        /* v0.7.13: past the stream's g_ind_size, the capture region's tail holds
-         * the screenshot PNG's buffer, the audio stage and the audio ring -
-         * memory from the donor while a viewer is connected, instead of 224 KB
-         * of .bss in the System group the boot needs (#15) */
+        // The capture tail is reserved for audio staging and the ring buffer.
         constexpr size_t AudioStageSize = 32 * 1024;   /* ~170 ms - more than a frame ever carries */
-        constexpr size_t CaptureTailBytes = ShotOutBufSize + AudioStageSize + AudioRingBytes;
+        constexpr size_t CaptureTailBytes = AudioStageSize + AudioRingBytes;
         /* v0.7.14: what a donor's capture region must hold - a whole slot copy,
          * the stream stages CaptureAcquire points past it, and the tail. The
          * donor's smallest size (tier4/donor/source/main.c sizes_mb[], less its
@@ -229,13 +227,11 @@ namespace ams::mitm::applet {
         constexpr size_t SmallestDonorBytes = 22 * 1024 * 1024 - 0x40000;
         static_assert(VicBaseHeap + MinCaptureBytes <= SmallestDonorBytes,
                       "the donor's smallest size must hold the engine buffers and the capture region");
-        constinit u8       *g_shot_out    = nullptr;
         constinit u8       *g_audio_stage = nullptr;
         constinit u8       *g_audio_ring  = nullptr;
         void SetCaptureTail(u8 *tail) {
-            g_shot_out    = tail;
-            g_audio_stage = tail != nullptr ? tail + ShotOutBufSize : nullptr;
-            g_audio_ring  = tail != nullptr ? tail + ShotOutBufSize + AudioStageSize : nullptr;
+            g_audio_stage = tail;
+            g_audio_ring  = tail != nullptr ? tail + AudioStageSize : nullptr;
         }
         /* cached heap past the nvmap'd block-row, used to stage uncached engine
          * output before it goes to the filesystem */
@@ -289,7 +285,7 @@ namespace ams::mitm::applet {
             g_vic_cfg_buf = reinterpret_cast<u8 *>(addr + 0x0000);
             g_vic_cmd_buf = reinterpret_cast<u8 *>(addr + 0x4000);
             g_vic_dst_buf = reinterpret_cast<u8 *>(addr + 0x10000);
-            g_vic_src_buf = reinterpret_cast<u8 *>(addr + 0x350000);
+            g_vic_src_buf = reinterpret_cast<u8 *>(addr + VicSrcOff);
             g_ind_buf = nullptr;
             SetCaptureTail(nullptr);
             g_ind_size = 0;
@@ -404,7 +400,7 @@ namespace ams::mitm::applet {
             g_vic_cfg_buf = reinterpret_cast<u8 *>(addr + 0x0000);
             g_vic_cmd_buf = reinterpret_cast<u8 *>(addr + 0x4000);
             g_vic_dst_buf = reinterpret_cast<u8 *>(addr + 0x10000);
-            g_vic_src_buf = reinterpret_cast<u8 *>(addr + 0x350000);
+            g_vic_src_buf = reinterpret_cast<u8 *>(addr + VicSrcOff);
             g_ind_buf = nullptr;
             SetCaptureTail(nullptr);
             g_ind_size = 0;
@@ -1126,7 +1122,7 @@ namespace ams::mitm::applet {
         /* VIC slots 1.. (bottom first); n = 0: slot 0 alone */
         constinit const BlendSlot *g_ovl_slots = nullptr;
         constinit u32 g_ovl_nslots = 0;
-        constexpr u32 MaxOverlaySlots = 2;
+        constexpr u32 MaxOverlaySlots = 3; // panel, volume, recorded badge
 
         void FillSlot(vic::VicConfigStruct *c, u32 idx, const BlendSlot &b) {
             vic::SlotConfig *slot = std::addressof(c->slotStruct[idx].slotConfig);
@@ -1265,8 +1261,6 @@ namespace ams::mitm::applet {
                                 u32 cmd_handle, u32 vsyncpt, u32 cfg_addr);
         /* M86: why a stream ended - live mode decides what to wait for next */
         enum class StreamEnd { Done, GameGone, ViewerGone, EngineStall, Failed, Reconfigure, Disabled, Regrow };
-        /* M99: attach, read one finished frame, write it as a PNG, detach */
-        bool ShotStandalone();
         StreamEnd TryUvcRawStream(::ams::svc::Handle dbg, u64 slot_base, u32 vfd, u32 nvmap_fd,
                                   u32 cmd_handle, u32 vsyncpt, u32 cfg_addr, const GameSurface *geo);
         StreamEnd TryNvencStream(::ams::svc::Handle dbg, u64 slot_base, u32 vfd, u32 nvmap_fd,
@@ -2078,14 +2072,10 @@ namespace ams::mitm::applet {
         if (g_live_armed && g_release_mode) {
             if (heap_fails == 0) { LogLine("   engines: set up when a viewer connects (until then: no heap, no channels)"); }
             VicStage("vb:wait_viewer");
-            /* a screenshot needs the engines too, viewer or not; neither while
-             * an applet such as the browser holds the Applet pool - the donor
-             * would take its memory and the applet abort (2210-1024) */
             for (bool said_busy = false;;) {
                 /* a viewer, and (v0.7.11) a game that draws - not the HOME menu */
                 for (;;) {
                     UsbFollowStreamSwitch();
-                    if (ShotRequestPending()) { break; }
                     if (UsbViewerPresent(300)) {
                         /* v0.7.14: the HOME menu streams too (home_menu = 1) */
                         /* v0.7.17: not while a web applet's menu is over the game (WebMenuUp) */
@@ -2140,10 +2130,6 @@ namespace ams::mitm::applet {
                     os::SleepThread(TimeSpan::FromMilliSeconds(500));
                     continue;
                 }
-                if (TakeShotRequest()) {
-                    LogLine("shot: an applet holds the Applet pool (%llu MB) - no screenshot now", static_cast<unsigned long long>(mb));
-                    NotifyShot(KeyboardHoldsStream() ? "No screenshot while the keyboard is open" : "No screenshot while a manual, the eShop or another applet is open");
-                }
                 if (!said_busy) { LogLine("   engines: %s - waiting for it to close", hold ? "an applet is starting" : "an applet holds the Applet pool"); said_busy = true; }
                 VicStage("vb:applet_busy");
                 SetViewerReason(KeyboardHoldsStream() ? ViewerReason_Keyboard : ViewerReason_AppletOpen);
@@ -2151,7 +2137,7 @@ namespace ams::mitm::applet {
             }
             g_applet_needs_memory.store(false, std::memory_order_relaxed);
             SetViewerReason(ViewerReason_Starting);
-            LogLine("   engines: %s - setting up", ShotRequestPending() ? "a screenshot was asked for" : "a viewer is reading");
+            LogLine("   engines: setting up capture");
         }
         VicStage("vb:0_heap");
         if (AllocVicHeap()) { break; }
@@ -2159,7 +2145,6 @@ namespace ams::mitm::applet {
         /* v0.7.10: no memory from the donor (an applet just closed, or the
          * donor is not installed): wait and try again, not give up for the boot */
         if (!(g_live_armed && g_release_mode)) { return; }
-        if (TakeShotRequest()) { NotifyShot("Screenshot failed: not enough memory free"); }
         if (heap_fails % 12 == 0) { LogLine("   engines: no streaming memory - trying again in 5 s"); }
         SetViewerReason(ViewerReason_NoMemory);
         os::SleepThread(TimeSpan::FromSeconds(5));
@@ -3580,22 +3565,6 @@ namespace ams::mitm::applet {
                  * content-sync slots — binders → fence path (~60fps); seed → ~14fps.
                  * Only with SwitchU: without it this is v0.7.20's "not found". */
                 const bool swu = SwitchUOpen();
-                if (swu && !g_applet_surface.armed) {
-                    static bool said_wait = false;
-                    if (!said_wait) {
-                        LogLine("   live-ui: waiting up to 3.5s for 100D binders (SwitchU remount)");
-                        said_wait = true;
-                    }
-                    /* Ask SwitchU to remount (fresh managed layer → binder handshake). */
-                    constexpr const char NeedRemount[] = "sdmc:/config/OmniRec/need_capture_remount";
-                    static_cast<void>(fs::CreateDirectory("sdmc:/config/OmniRec"));
-                    static_cast<void>(fs::DeleteFile(NeedRemount));
-                    static_cast<void>(fs::CreateFile(NeedRemount, 0));
-                    for (u32 w = 0; w < 70 && !g_applet_surface.armed; ++w) {
-                        os::SleepThread(TimeSpan::FromMilliSeconds(50));
-                    }
-                    static_cast<void>(fs::DeleteFile(NeedRemount));
-                }
                 if (swu && g_applet_surface.armed) {
                     static bool said_binder = false;
                     if (!said_binder) {
@@ -3740,7 +3709,7 @@ namespace ams::mitm::applet {
             SetExcluded(a.tid, true);
             LogLine("   live: %016llx closed itself %llu ms after the stream attached (anti-debug, as TiCo) - skipped from now on; \"Stream this app\" in the overlay brings it back",
                     static_cast<unsigned long long>(a.tid), static_cast<unsigned long long>(ms));
-            NotifyShot("This app closed when streamed - it is skipped from now on");
+            NotifyCaptureIssue("Recording disabled for this app after an unexpected exit");
         }
 
         void RunLive(u32 vfd, u32 nvmap_fd, u32 cmd_handle, u32 syncpt, u32 cfg_addr) {
@@ -3802,8 +3771,6 @@ namespace ams::mitm::applet {
                     }
                 }
                 UsbFollowStreamSwitch();
-                /* M99: a screenshot while not streaming: attach just for it */
-                if (TakeShotRequest()) { static_cast<void>(ShotStandalone()); }
                 /* M97: switched off from the overlay - not even a USB probe */
                 if (!g_stream_enabled.load(std::memory_order_relaxed)) {
                     g_live_state.store(LiveState_Off, std::memory_order_relaxed);
@@ -3829,25 +3796,9 @@ namespace ams::mitm::applet {
                 ::ams::os::ProcessId pid{};
                 const u32 q_before = g_queue_count.load(std::memory_order_relaxed);
                 const bool have_app = g_pmdmnt_rc == 0 && R_SUCCEEDED(::ams::pm::dmnt::GetApplicationProcessId(std::addressof(pid)));
-                /* Boot SwitchU: 100D was presenting before vi:m existed - prefer
-                 * binder remount over seed content-sync (wait briefly first). */
-                if (g_ui_stream_armed && SwitchUOpen() && (g_applet_target_pid.load(std::memory_order_relaxed) == 0 || !g_applet_surface.armed)) {
-                    if (!g_applet_surface.armed) {
-                        constexpr const char NeedRemount[] = "sdmc:/config/OmniRec/need_capture_remount";
-                        static_cast<void>(fs::CreateDirectory("sdmc:/config/OmniRec"));
-                        static_cast<void>(fs::DeleteFile(NeedRemount));
-                        static_cast<void>(fs::CreateFile(NeedRemount, 0));
-                        LogLine("   live: waiting up to 3.5s for 100D binders (SwitchU remount)");
-                        for (u32 w = 0; w < 70 && !g_applet_surface.armed; ++w) {
-                            os::SleepThread(TimeSpan::FromMilliSeconds(50));
-                        }
-                        static_cast<void>(fs::DeleteFile(NeedRemount));
-                    }
-                    if (!g_applet_surface.armed) {
-                        static_cast<void>(SeedRunningAlbumSurface());
-                    } else if (g_applet_target_pid.load(std::memory_order_relaxed) == 0) {
-                        static_cast<void>(SeedRunningAlbumSurface()); /* pid only; surface armed */
-                    }
+                if (g_ui_stream_armed && SwitchUOpen() &&
+                    (!g_applet_surface.armed || !g_applet_target_pid.load(std::memory_order_relaxed))) {
+                    static_cast<void>(SeedRunningAlbumSurface());
                 }
                 /* v0.7.14: the Album / hbmenu draws with buffers of its own, like a game */
                 const u64 applet_pid = g_ui_stream_armed ? g_applet_target_pid.load(std::memory_order_relaxed) : 0;
@@ -6596,7 +6547,6 @@ namespace ams::mitm::applet {
              * display scans out. Pinned for the one job only: M86b held a
              * FROM_ID reference past the game's exit and its relaunch hung */
             bool ip_ready = false;         /* after the first (copied) frame decided the size */
-            bool ip_hold = false;          /* this frame copied anyway (a screenshot wants it) */
             s32 ip_slot = -1;              /* the frame to convert: this slot, in place */
             u32 ip_frames = 0, ip_fails = 0;
             u32 ip_logged = 0;
@@ -7536,7 +7486,7 @@ namespace ams::mitm::applet {
              * there, and Vic() converts the slot where it is */
             bool InPlace(::ams::svc::Handle dbg, u64 slot_base, s32 slot, u32 count, u64 *read_ns, u32 *sig) {
                 ip_slot = -1;
-                if (!ip_ready || ip_hold || InPlaceId(slot) == 0) { return false; }
+                if (!ip_ready || InPlaceId(slot) == 0) { return false; }
                 const u64 t0 = armTicksToNs(armGetSystemTick());
                 alignas(64) u8 probe[64];
                 if (!DbgRead(dbg, probe, slot_base, sizeof(probe))) { return false; }   /* the copy path says why */
@@ -8176,82 +8126,6 @@ namespace ams::mitm::applet {
             return L;
         }
 
-        /* ---- M99: screenshots ----------------------------------------------- */
-
-        /* what the session just read into g_ind_buf: the handheld corner, or
-         * the whole surface */
-        bool ShotFromSession(const NvfSession &s) {
-            /* v0.7.17: the PNG writer reads 4 bytes a pixel - not a 16-bit picture */
-            if (vic::Is16Bit(s.src.pixfmt)) { LogLine("shot: a 16-bit picture - no screenshot from the stream"); return false; }
-            const u32 shown = s.size_check_ok ? (s.src.w << 16 | s.src.h) : NvfSession::PresentRect(s.src, s.cap_crop);   /* v0.7.13: what the game shows */
-            u32 w = s.corner ? NvfW : shown >> 16, h = s.corner ? NvfH : shown & 0xFFFF;
-            if (s.size_check_ok) {          /* v0.7.15: dynamic resolution - only the presented part */
-                SrcDesc r = s.src;
-                r.rect_w = w; r.rect_h = h;
-                if (const u32 dyn = NvfSession::DynamicRect(r, s.cap_crop); dyn != 0) { w = dyn >> 16; h = dyn & 0xFFFF; }
-            }
-            /* v0.7.20: a part presented elsewhere (FF XII handheld) - just that part */
-            u32 x0 = 0, y0 = 0;
-            if (const u32 ow = s.cap_crop_ow; ow != 0 && (s.cap_crop_o >> 16) + (ow >> 16) <= s.src.w && (s.cap_crop_o & 0xFFFF) + (ow & 0xFFFF) <= s.src.h) {
-                x0 = s.cap_crop_o >> 16; y0 = s.cap_crop_o & 0xFFFF; w = ow >> 16; h = ow & 0xFFFF;
-            }
-            const size_t n = s.CornerFast() ? static_cast<size_t>(CornerBlockRows) * FbBlockRow : s.buf_bytes;
-            return WriteShot(g_shot_out, g_ind_buf, n, w, h, s.src.stride_px * 4, s.src.blk_h_log2, s.src.bgra, s.present_flip, x0, y0);
-        }
-
-        bool ShotStandalone() {
-            if (g_app_excluded.load(std::memory_order_relaxed)) {
-                ++g_shot_fail; LogLine("shot: this app is excluded - not attaching"); NotifyShot("Screenshots are off for this app (excluded)"); return false;
-            }
-            ::ams::os::ProcessId pid{};
-            if (g_pmdmnt_rc != 0 || R_FAILED(::ams::pm::dmnt::GetApplicationProcessId(std::addressof(pid)))) {
-                ++g_shot_fail; LogLine("shot: no game is running"); return false;
-            }
-            GameSurface geo;
-            for (u32 tries = 0; tries < 10; ++tries) {
-                const u32 gen = g_game_surface.generation;
-                geo = g_game_surface;
-                if (gen == g_game_surface.generation) { break; }
-            }
-            if (geo.num_slots == 0 || geo.buf_size == 0) { ++g_shot_fail; LogLine("shot: this game's swapchain has not been seen"); return false; }
-            /* v0.7.10: the frame needs the capture region - just for the shot */
-            const bool took = g_ind_buf == nullptr;
-            if (!CaptureAcquire("shot")) { ++g_shot_fail; NotifyShot("Screenshot failed: not enough memory free"); return false; }
-            ON_SCOPE_EXIT { if (took) { CaptureRelease("shot"); } };
-            ::ams::svc::Handle dbg = ::ams::svc::InvalidHandle;
-            if (!DmAttach(pid.value, std::addressof(dbg))) { ++g_shot_fail; LogLine("shot: could not attach to the game"); return false; }
-            u64 slot_base = 0;
-            const bool found = LocateSwapchain(dbg, geo, std::addressof(slot_base), "shot");
-            u32 shot_nev = 0;
-            static_cast<void>(DbgResume(dbg, std::addressof(shot_nev)));
-            bool ok = false;
-            if (!found) {
-                ++g_shot_fail; LogLine("shot: the swapchain was not found in the game's memory");
-            } else {
-                NvfSession s;
-                if (s.SetGeometry(geo, "shot")) {
-                    s.PrepareSlots(dbg, slot_base, "shot");
-                    s.seen = g_queue_count.load(std::memory_order_acquire) - 1;   /* the latest present counts as new */
-                    u64 rn = 0; u32 sg = 0;
-                    if (s.Capture(dbg, slot_base, std::addressof(rn), std::addressof(sg))) {
-                        /* M99b: the frame is in g_ind_buf - let go of the game
-                         * BEFORE the seconds of SD writing (Run AB held it).
-                         * DbgDetach is a no-op for dmnt (it owns the handle). */
-                        DbgDetach(dbg);
-                        dbg = ::ams::svc::InvalidHandle;
-                        s.Decide("shot");
-                        ok = ShotFromSession(s);
-                    } else {
-                        ++g_shot_fail; LogLine("shot: %s", SlotReadFailure());
-                    }
-                } else {
-                    ++g_shot_fail;
-                }
-            }
-            if (dbg != ::ams::svc::InvalidHandle) { DbgDetach(dbg); }
-            return ok;
-        }
-
         /* ---- M83: the stream; M85: P frames in it ---------------------------
          *
          * game frame -> VIC (BT.709 NV12) -> NVENC -> USB bulk -> PC.
@@ -8373,7 +8247,6 @@ namespace ams::mitm::applet {
                 if (!s.Capture(dbg, slot_base, std::addressof(rn), std::addressof(sg), std::addressof(dropped))) { why = SlotReadFailure(); GameLeft(); end = StreamEnd::GameGone; break; }
                 const u64 t1 = armTicksToNs(armGetSystemTick());
                 if (!s.Vic("uvcraw:vic", L.off_cur)) { why = "VIC did not complete"; end = StreamEnd::Failed; break; }
-                if (TakeShotRequest()) { static_cast<void>(ShotFromSession(s)); }
                 const u64 t2 = armTicksToNs(armGetSystemTick());
                 /* the engine wrote it: drop any stale cache lines before reading */
                 armDCacheFlush(s.x.a + L.off_cur, frame_bytes);
@@ -8969,7 +8842,6 @@ namespace ams::mitm::applet {
                 if (pipe && fl.active) {
                     s.idle_work = { [](void *p) -> bool { return (*static_cast<decltype(hook) *>(p))(); }, std::addressof(hook) };
                 }
-                s.ip_hold = live && ShotRequestPending();   /* a screenshot needs the copy */
                 const bool got = s.Capture(dbg, slot_base, std::addressof(rn), std::addressof(sg), std::addressof(dropped));
                 if (got && early) { s.idle_work.Poll(); }   /* NVENC done during the copy: send before the VIC */
                 s.idle_work = {};
@@ -8983,9 +8855,6 @@ namespace ams::mitm::applet {
                 const u32 k = pipe ? (i & 1) : 0;
                 if (!s.Vic("ns:vic", curs[k])) { why = "VIC did not complete"; end = StreamEnd::Failed; break; }
                 last_vic = i;
-                /* M99: a screenshot from the frame just read (the stream
-                 * pauses while the PNG is written, ~0.5 s) */
-                if (live && TakeShotRequest()) { static_cast<void>(ShotFromSession(s)); }
                 const u64 t2 = armTicksToNs(armGetSystemTick());
 
                 /* collect frame i-1 before touching the setups or the bitstream */

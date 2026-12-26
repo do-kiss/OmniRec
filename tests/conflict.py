@@ -26,7 +26,7 @@ int fakeSm(int cmd,const std::string& name,u8& out){
 }
 int fsFsGetEntryType(FsFileSystem *fs,const char *path,int*){return !fs->count(path);}
 #include "capture_owner.h"
-'''+launcher[launcher.index('static bool FrameTapBoot'):launcher.index('void Launcher(void)')]+'''
+'''+launcher[launcher.index('static bool FrameTapBoot'):launcher.index('void Launcher(bool warm)')]+'''
 int main(){
     assert(captureOwner(false)==CaptureFree);
     assert(captureOwner(true)==CaptureFrameTap);

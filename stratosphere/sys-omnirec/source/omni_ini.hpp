@@ -47,12 +47,16 @@ inline unsigned number(View v) {
     }
     return n;
 }
+// Dedicated settings command payloads, outside the valid tap interval range.
+inline constexpr uint64_t LogOff=0xf100000000000000ULL,LogOn=LogOff+1;
 struct Config {
     Preferences recording{};
-    bool showNames=false;
+    bool showNames=false,logging=false;
 };
+inline constexpr const char *layerKeys[]={"include_menu","include_overlays","include_badge","include_volume","include_quick_settings","include_power_menu"};
+static_assert(sizeof layerKeys/sizeof *layerKeys==LayerCount);
 inline bool decode(View text,Config& out) {
-    bool showNames=false;
+    bool showNames=false,logging=false;
     Preferences prefs{};
     auto& raw=prefs.config;
     unsigned seen=0,basis=0,format=0;
@@ -63,6 +67,9 @@ inline bool decode(View text,Config& out) {
         if(section=="recording") {
             if(key=="format" && (v=="mp4" || v=="mkv")) {
                 field=16; prefs.mp4=v=="mp4";
+            } else if(const auto layer=choice(key,layerKeys); layer<LayerCount && flag<2) {
+                field=21+layer;
+                prefs.layers=(prefs.layers&~(1u<<layer))|(flag<<layer);
             } else if(key=="quality") {
                 const auto q=choice(v,qualities);
                 if(q>2) return false;
@@ -102,6 +109,8 @@ inline bool decode(View text,Config& out) {
             } else if(key=="capsule_transparency" && n<=100) {
                 field=11; raw=withTransparency(raw,n);
             }
+        } else if(section=="diagnostics" && key=="logging" && flag<2) {
+            field=20; logging=flag!=0;
         } else if(section=="history" && key=="second_line" && (v=="duration" || v=="filename")) {
             field=15; showNames=v=="filename";
         } else if(section=="filename") {
@@ -124,24 +133,27 @@ inline bool decode(View text,Config& out) {
     if(!parse(text,read) || (seen&0xfffe)!=0xfffe) return false;
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
-    out={prefs,showNames};
+    out={prefs,showNames,logging};
     return true;
 }
 inline bool encode(const Config& config,char *buf,size_t capacity) {
     const auto& prefs=config.recording;
     const auto raw=prefs.config,rule=naming(raw);
     if(!valid(raw) || prefs.countdownAlpha>100 || prefs.replay>2 || prefs.gapStep>GapMaxStep) return false;
+    auto enabled=[&](VideoLayer layer){return flags[bool(prefs.layers&layerBit(layer))];};
     int n=std::snprintf(buf,capacity,
-        "[recording]\nquality = %s\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\n\n"
+        "[recording]\nquality = %s\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\ninclude_menu = %s\ninclude_overlays = %s\ninclude_badge = %s\ninclude_volume = %s\ninclude_quick_settings = %s\ninclude_power_menu = %s\n\n"
         "[shortcut]\nbuttons = %s\nhold_ms = %u\nreplay = %s\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
-        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\n",
+        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\n\n[diagnostics]\nlogging = %s\n",
         qualities[raw&3],resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
+        enabled(VideoLayer::Menu),enabled(VideoLayer::Overlays),enabled(VideoLayer::Badge),
+        enabled(VideoLayer::Volume),enabled(VideoLayer::Quick),enabled(VideoLayer::Power),
         keys[modeOf(raw)],holdMs(raw),replayModes[prefs.replay],gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
-        config.showNames?"filename":"duration");
+        config.showNames?"filename":"duration",flags[config.logging]);
     return n>0 && size_t(n)<capacity;
 }
 inline constexpr const char *file=OMNI_CONFIG_DIR "/config.ini";
@@ -160,7 +172,7 @@ template<class FS> bool readConfig(Config& out) {
     return n && decode({text,n},out);
 }
 template<class FS> bool save(const Config& config) {
-    char text[512];
+    char text[768];
     if(!encode(config,text,sizeof text) || !recover<FS>()) return false;
     if(!FS::missing(temp) && !FS::remove(temp)) return false;
     if(!FS::write(temp,text)) return false;
@@ -185,11 +197,12 @@ template<class FS> bool load(Config& config) {
 }
 // The overlay issues settings IPC synchronously. Read the other sections from
 // disk on every edit so an offline ZL change survives the next recorder edit.
-template<class FS> bool change(const Preferences *prefs,const bool *names) {
+template<class FS> bool change(const Preferences *prefs,const bool *names,const bool *logging=nullptr) {
     Config config{};
     if(!load<FS>(config)) return false;
     if(prefs) config.recording=*prefs;
     if(names) config.showNames=*names;
+    if(logging) config.logging=*logging;
     return save<FS>(config);
 }
 }

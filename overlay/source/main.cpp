@@ -5,6 +5,7 @@
 #include "../../capture_owner.h"
 #include "omni_version.h"
 #include "hot_update.hpp"
+#include "launcher_protocol.h"
 #include "menu.hpp"
 #include "hud_language.h"
 #include "history.hpp"
@@ -28,20 +29,25 @@ static Service server{};
 // All pages share one save timeline, including when B returns to the home page.
 static u64 saveStart=0,confirmed=0,packetTick=0;
 static u32 packet=0;
+static bool sendMenuPixels=false;
 static void menuHeartbeat(bool fast=false) {
     const auto now=uiTime();
     if(!serviceIsActive(&server)) {
+        sendMenuPixels=false;
         saveStart=confirmed=packetTick=packet=0;
         return;
     }
-    if(packetTick && now-packetTick<((fast || saveStart)?25u:120u)) return;
+    if(packetTick && now-packetTick<((packet&15)==10?15u:(fast || saveStart)?25u:120u)) return;
     packetTick=now;
+    sendMenuPixels=false;
     if(R_FAILED(serviceDispatchOut(&server,31,packet))) {
         saveStart=confirmed=packet=0;
         return;
     }
     const auto scene=packet&15;
     const bool saving=scene>=5 && scene<=8;
+    sendMenuPixels=(scene==0 || scene==1 || scene==4) && (packet&0x80000000u);
+    if(sendMenuPixels) packet&=0x7fffffffu;
     if(!saveStart && saving && (packet&0x80000000u)) saveStart=now;
     if(!saveStart) return;
     // A fast SD flush may already have completed before the first poll.
@@ -59,9 +65,13 @@ static void drawSave(Renderer *r,int cx,int cy,bool compact,unsigned fallbackSec
                    int(now-saveStart),confirmed?int(now-confirmed):0,saving?(packet>>4)&127:alpha,compact);
 }
 static void drawPageSave(Renderer *r) {
-    if(!saveStart) return;
+    if(!saveStart && (packet&15)!=10) return;
     const int x=tsl::cfg::FramebufferWidth/2,y=tsl::cfg::FramebufferHeight/2;
-    r->drawRoundedRect(x-124,y-96,248,192,22,Renderer::a(tsl::Color(1,1,1,14)));
+    if((packet&15)==10) {
+        menuCard::draw(r,x,y,10,packet>>11,0,0,(packet>>4)&127);
+        return;
+    }
+    r->drawRoundedRect(x-138,y-104,276,208,22,Renderer::a(tsl::Color(1,1,1,14)));
     drawSave(r,x,y,false,0,0);
 }
 #include "locale.hpp"
@@ -138,6 +148,35 @@ static void setPageHeader(tsl::elm::HeaderOverlayFrame *frame,std::string title,
         if(!detail.empty()) line(detail,72,15,tsl::bannerVersionTextColor);
     }));
 }
+// Ultrahand draws the UI into a block-linear RGBA4444 surface even on
+// full-colour output. Submit it before endFrame releases the borrowed slot.
+static void submitMenu(Renderer *r) {
+    if(!sendMenuPixels || !serviceIsActive(&server) ||
+       tsl::cfg::FramebufferWidth!=448 || tsl::cfg::FramebufferHeight!=720) return;
+    static u64 next=0;
+    const auto now=uiTime();
+    if(now<next) return;
+    const void *src=r->getCurrentFramebuffer();
+    if(!src) return;
+    const u32 right=ult::useRightAlignment?1:0;
+    constexpr size_t bytes=448*768*2;
+    auto submit=[&](const void *data) {
+        return serviceDispatchIn(&server,36,right,
+            .buffer_attrs={SfBufferAttr_HipcMapAlias | SfBufferAttr_In},
+            .buffers={{data,bytes}});
+    };
+    // Some GPU-backed surfaces cannot be mapped directly by IPC. Only in
+    // that case use a temporary ordinary heap buffer for the duration of IPC.
+    static bool stage=false;
+    if(!stage && R_SUCCEEDED(submit(src))) { next=now+33; return; }
+    std::unique_ptr<u8[]> copy(new(std::nothrow) u8[bytes]);
+    if(copy) {
+        std::memcpy(copy.get(),src,bytes);
+        if(R_SUCCEEDED(submit(copy.get()))) { stage=true; next=now+50; return; }
+    }
+    stage=false;
+    next=now+500;
+}
 class Frame : public tsl::elm::HeaderOverlayFrame {
 public:
     explicit Frame(const std::string& title,const std::string& detail={}):HeaderOverlayFrame(97) {
@@ -151,6 +190,7 @@ public:
         ult::noClickableItems.store(false);
         HeaderOverlayFrame::draw(r);
         drawPageSave(r);
+        submitMenu(r);
     }
 };
 
@@ -247,6 +287,7 @@ public:
         if(m_contentElement) m_contentElement->frame(r);
         if(history) drawPageSave(r);
         tsl::drawEdgeSeparator(r);
+        submitMenu(r);
     }
 };
 
@@ -441,10 +482,50 @@ public:
 
 #include "naming_ui.hpp"
 
+class VisibilityMenu : public tsl::Gui {
+    const u32 raw;
+    u8 &mask;
+public:
+    VisibilityMenu(u32 config,u8& layers):raw(config),mask(layers){}
+    tsl::elm::Element *createUI() override {
+        using omnirec::VideoLayer;
+        auto frame=new Frame(tr("Recording visibility"));
+        auto list=new tsl::elm::List();
+        auto add=[&](Heading *title,const char *group,VideoLayer layer,const char *key) {
+            const auto bit=omnirec::layerBit(layer);
+            auto item=new AutoRow<tsl::elm::ToggleListItem>(tr(key),bool(mask&bit),tr("On"),tr("Off"));
+            item->setStateChangedListener([this,item,title,group,layer,bit](bool on) {
+                if(bool(mask&bit)==on) return;
+                u32 rc=0;
+                if(!sendSettings(omnirec::layerRequest(raw,layer,on),rc) || rc) {
+                    item->setState(!on);
+                    title->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+                    return;
+                }
+                mask=on?mask|bit:mask&~bit;
+                title->setText(tr(group));
+            });
+            list->addItem(item);
+        };
+        auto plugins=new Heading(tr("Overlays"));
+        list->addItem(plugins);
+        add(plugins,"Overlays",VideoLayer::Overlays,"Other overlays");
+        add(plugins,"Overlays",VideoLayer::Menu,"Record OmniRec menu");
+        add(plugins,"Overlays",VideoLayer::Badge,"Recorded badge");
+        auto systemTitle=new Heading(tr("System UI"));
+        list->addItem(systemTitle);
+        add(systemTitle,"System UI",VideoLayer::Volume,"Volume bar");
+        add(systemTitle,"System UI",VideoLayer::Quick,"Quick settings");
+        add(systemTitle,"System UI",VideoLayer::Power,"Power menu");
+        frame->setContent(list);
+        return frame;
+    }
+};
+
 class Settings : public tsl::Gui {
-    Item *quality,*resolution,*rate,*sound,*combo,*naming,*format;
+    Item *quality,*resolution,*rate,*sound,*combo,*naming,*format,*visibility;
     bool mp4;
-    u8 captureStatus,gapStep;
+    u8 captureStatus,gapStep,layers,lastLayers=255;
     Heading *notice;
     tsl::elm::TrackBarV2 *delay,*alpha,*countBar,*place;
     u32 countAlpha;
@@ -453,8 +534,12 @@ class Settings : public tsl::Gui {
     u32 config;
     void refresh() {
         const auto rule=omnirec::naming(config);
+        visibility->setValue(std::to_string(__builtin_popcount(layers))+" / "+std::to_string(omnirec::LayerCount));
         format->setValue(mp4?".mp4":".mkv");
-        naming->setValue(std::string(omnirec::names::basis(rule)==omnirec::names::Range?tr("Time range"):tr(nameBases[omnirec::names::basis(rule)]))+" · "+tr(nameStyles[omnirec::names::style(rule)]));
+        static constexpr const char *shortBases[]={"Start","End","Length","Range"};
+        static_assert(std::size(shortBases)==omnirec::names::Bases);
+        naming->setValue(std::string(tr(shortBases[omnirec::names::basis(rule)]))+" · "+
+                         tr(nameStyles[omnirec::names::style(rule)]));
         quality->setValue(tr(qualities[config&3]));
         resolution->setValue(config&4?"1080p":"720p");
         rate->setValue(config&128?"30 FPS":"60 FPS");
@@ -481,8 +566,8 @@ class Settings : public tsl::Gui {
     }
 public:
     u32 last=~0u;
-    void update() override { if(last!=config) { last=config; refresh(); } }
-    Settings(u32 value,u32 percent,bool useMp4,u8 status,u8 step):mp4(useMp4),captureStatus(status),gapStep(step),countAlpha(percent),config(value) {}
+    void update() override { if(last!=config || lastLayers!=layers) { last=config; lastLayers=layers; refresh(); } }
+    Settings(u32 value,u32 percent,bool useMp4,u8 status,u8 step,u8 mask):mp4(useMp4),captureStatus(status),gapStep(step),layers(mask),countAlpha(percent),config(value) {}
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Recording settings"));
         auto list=new tsl::elm::List();
@@ -497,6 +582,7 @@ public:
                 if(id==4) save(config^128);
                 if(id==7) tsl::changeTo<NamingMenu>(config,mp4);
                 if(id==8) save(config,countAlpha,true);
+                if(id==9) tsl::changeTo<VisibilityMenu>(config,layers);
                 return true;
             });
             list->addItem(item);
@@ -507,6 +593,7 @@ public:
         resolution=row(tr("Max resolution"),1);
         rate=row(tr("Max frame rate"),4);
         sound=row(tr("Record audio"),2);
+        visibility=row(tr("Recording visibility"),9);
         list->addItem(new Heading(tr("Recording and saving")));
         combo=row(tr("Record shortcut"),3);
         naming=row(tr("File naming"),7);
@@ -540,6 +627,28 @@ public:
             nullptr,nullptr,{},"",true,true);
         bind(place);
         bind(alpha);
+
+        omnirec::ini::Config cfg{};
+        const bool loaded=omnirec::ini::load<omnirec::ini::OverlayFile>(cfg);
+        auto debugTitle=new Heading(tr("Debug"));
+        list->addItem(debugTitle);
+        auto logging=new AutoRow<tsl::elm::ToggleListItem>(tr("Runtime log"),loaded && cfg.logging,tr("On"),tr("Off"));
+        logging->setStateChangedListener([debugTitle,logging](bool on) {
+            u32 rc=0;
+            const u64 request=on?omnirec::ini::LogOn:omnirec::ini::LogOff;
+            bool saved=false;
+            if(serviceIsActive(&server)) {
+                if(R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) saved=rc==0;
+                else serviceClose(&server);
+            }
+            if(!serviceIsActive(&server) && coreAbsent())
+                saved=omnirec::ini::change<omnirec::ini::OverlayFile>(nullptr,nullptr,&on);
+            if(!saved) {
+                logging->setState(!on);
+                debugTitle->error(tr("Settings not saved"));
+            } else debugTitle->setText(tr("Debug"));
+        });
+        list->addItem(logging);
 
         refresh();
         frame->setContent(list);
@@ -651,6 +760,25 @@ static bool running(u64 tid) {
     u64 pid=0;
     return R_SUCCEEDED(pmdmntGetProcessId(&pid,tid)) && pid;
 }
+// A zero version probes readiness. A real request includes the exact
+// version expected on the SD card, independently of the resident B build.
+static bool residentLauncher(bool wake) {
+    bool ok=false;
+    tsl::hlp::doWithSmSession([&] {
+        const auto name=smEncodeName(OMNI_LAUNCH_SERVICE);
+        u8 present=0;
+        Service client{};
+        if(R_FAILED(tipcDispatchInOut(smGetServiceSessionTipc(),65100,name,present)) ||
+           !(present&1) || R_FAILED(smGetService(&client,OMNI_LAUNCH_SERVICE))) return;
+        struct { u64 version,abi; } request{0,OMNI_LAUNCH_ABI};
+        static_assert(sizeof(OMNI_VERSION)<=sizeof(request.version));
+        if(wake) memcpy(&request.version,OMNI_VERSION,sizeof(OMNI_VERSION));
+        u32 reply=0;
+        ok=R_SUCCEEDED(serviceDispatchInOut(&client,0,request,reply)) && reply==OMNI_LAUNCH_ABI;
+        serviceClose(&client);
+    });
+    return ok;
+}
 class RecordButton : public AutoRow<Item> {
     omnirec::RecordHold hold;
     bool touching=false;
@@ -732,7 +860,7 @@ class Menu : public tsl::Gui {
     std::string moduleName,liveVersion,updateStatus;
     bool previous=false,restartAfterExit=false,attemptedRestart=false;
     bool updateError=false;
-    u64 nextPackageCheck=0;
+    u64 nextPackageCheck=0,releaseSince=0;
     bool packagesReady=false;
     std::thread launchWorker;
     std::atomic<int> launchResult{0};
@@ -764,7 +892,8 @@ class Menu : public tsl::Gui {
         noticeUntil=armGetSystemTick()+armNsToTicks(2500000000ULL);
     }
     void switchBackground(bool enable,bool upgrade=false) {
-        if(online && !enable) {
+        // The diagnostic launcher can stay connected to HOME while recording is off.
+        if(online && (!enable || (verified && running(Launcher)))) {
             u32 raw=enable,rc=0;
             if(R_FAILED(serviceDispatchInOut(&server,25,raw,rc))) {
                 serviceClose(&server);
@@ -778,10 +907,23 @@ class Menu : public tsl::Gui {
                 message.clear();
                 info.connections=0;
             }
-        } else if(enable && (online || absent) && !running(Launcher)) {
+        } else if(enable && (online || absent)) {
             if(previous) {
                 // Enabling a parked old A would simply revive its old code.
                 restartAfterExit=true;
+                refreshModule();
+                next=0;
+                return;
+            }
+            if(running(Launcher)) {
+                if(!coreAbsent() || !omnirec::update::installed() || !residentLauncher(true)) {
+                    notice(tr("Start failed. Check installation"));
+                } else {
+                    starting=true;
+                    absent=false;
+                    connectingSince=armGetSystemTick();
+                    message.clear();
+                }
                 refreshModule();
                 next=0;
                 return;
@@ -845,7 +987,7 @@ class Menu : public tsl::Gui {
             }
             serviceClose(&server);
         }
-        absent=!running(Core) && !running(Launcher);
+        absent=coreAbsent() && (processAbsent(Launcher) || residentLauncher(false));
         if(absent) {
             liveVersion.clear();
             tsl::hlp::doWithSmSession([this] {
@@ -863,7 +1005,22 @@ class Menu : public tsl::Gui {
     void updateRuntime() {
         updateStatus.clear();
         updateError=false;
-        if(!previous && !restartAfterExit) return;
+        if(!previous && !restartAfterExit) { releaseSince=0; return; }
+        const auto legacy=omnirec::update::version(liveVersion.c_str());
+        // 0.9.63 omitted enabled from snapshots. Its shutdown still sets
+        // "Module off" under the same lock, before draining sessions.
+        if(previous && online && !restartAfterExit && liveVersion=="0.9.63" &&
+           (info.active || (info.status[0] && std::strncmp(info.status,"Module off",sizeof info.status)!=0)))
+            info.enabled=1;
+        if(online && !info.enabled && !info.connections &&
+           legacy>=omnirec::update::version("0.9.48") && legacy<omnirec::update::version("0.9.55")) {
+            if(!releaseSince) releaseSince=clockMs();
+            if(clockMs()-releaseSince>=3000 && !processAbsent(Launcher)) {
+                updateStatus=tr("Restart Switch to replace the old launcher");
+                updateError=true;
+                return;
+            }
+        } else releaseSince=0;
         const auto now=clockMs();
         if(previous && online && info.enabled && (info.busy || info.active || requestPending || saveStart)) {
             // Keep stop/save usable. Retry only after the old writer is idle.
@@ -895,7 +1052,7 @@ class Menu : public tsl::Gui {
             tr("Updating module…");
         // Keep polling while the old process forwards outstanding sessions.
         // Never force termination or launch B into a still-registered core.
-        if(!absent || !coreAbsent() || !processAbsent(Launcher) ||
+        if(!absent || !coreAbsent() || (!processAbsent(Launcher) && !residentLauncher(false)) ||
            !processAbsent(0x420000000524543CULL)) return;
         restartAfterExit=false;
         if(conflict!=CaptureFree) { updateStatus.clear(); return; }
@@ -919,6 +1076,10 @@ class Menu : public tsl::Gui {
         const auto scene=packet&15;
         if(saveStart) {
             drawSave(r,cx,cy,compact,info.seconds,info.countdownAlpha);
+            return true;
+        }
+        if(scene==10) {
+            menuCard::draw(r,cx,cy,scene,packet>>11,0,0,(packet>>4)&127,compact);
             return true;
         }
         if(info.active==2 && scene>=11 && scene<=15) {
@@ -957,7 +1118,7 @@ class Menu : public tsl::Gui {
         if(previousStatus!=status) { previousStatus=status; statusSince=now; }
         const auto since=occupied?std::max(shakeStart,statusSince):statusSince;
         const int dx=fault?shake(now-since):0;
-        const auto statusLine=layout::fit(r,status,w-32,19,19);
+        const auto statusLine=layout::fit(r,status,w-32,19,17);
         if(reporting && noticeUntil && statusLine.overflow) {
             const u64 readUntil=since+1900+layout::scrollMs(statusLine.overflow);
             if(readUntil>now)
@@ -1011,7 +1172,8 @@ public:
                 lockSaving();
             }
             if(ok && command==4) {
-                packetTick=packet=0;
+                packetTick=0;
+                menuHeartbeat(true);
                 requestPending=false;
                 message.clear();
             }
@@ -1027,14 +1189,14 @@ public:
             if(saveStart || requestPending || (online && info.active)) {
                 notice(tr("Wait for recording and saving to finish"));
             } else if(online) {
-                tsl::changeTo<Settings>(info.config,info.countdownAlpha,info.format!=0,info.captureStatus,info.gapStep);
+                tsl::changeTo<Settings>(info.config,info.countdownAlpha,bool(info.videoFlags&1),info.captureStatus,info.gapStep,u8(info.videoFlags>>1));
             } else if(!starting && coreAbsent()) {
                 omnirec::ini::Config cfg{};
                 if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) {
                     notice(tr("Cannot read settings"));
                 } else {
                     const u32 raw=omnirec::effective(cfg.recording.config,tsl::cfg::launchCombo,entryKeys());
-                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4,cfg.recording.replay,cfg.recording.gapStep);
+                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4,cfg.recording.replay,cfg.recording.gapStep,cfg.recording.layers);
                 }
             } else notice(starting?tr("Starting module…"):tr("Cannot read status"));
             return true;
@@ -1136,7 +1298,7 @@ public:
             menuHeartbeat(true);
         }
         if((verified || previous) && !online) {
-            absent=!running(Core) && !running(Launcher);
+            absent=coreAbsent() && (processAbsent(Launcher) || residentLauncher(false));
             diagnosticError=!starting && !absent && info.enabled;
             diagnostic=starting?tr("Starting module…"):(absent || !info.enabled)?tr("Module off"):tr("Cannot read status");
             verified=previous=false;

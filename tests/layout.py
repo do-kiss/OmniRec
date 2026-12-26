@@ -79,15 +79,37 @@ def test(room,a,l,b=0,r=None,p=None):
     scaled+=flags&1
     if flags&2:
         limited+=1
+        assert l.startswith('OmniRec-'), (code,l,r,room)
 
 for f in sorted((root/'lang').glob('*.json')):
     code=f.stem
     path=paths.get(code,fonts/'Supplemental/Arial.ttf')
     d=json.loads(f.read_text())
     u=json.loads((languages/f.name).read_text())
-    for k,v in d.items(): test(331,19,v.replace('{n}','9999'),19)
+    for k,v in d.items(): test(331,19,v.replace('{n}','9999'),17)
     test(331,18,'OmniRec-Start-20261218-153025-End-20261218-153444-001.mkv',18)
-    test(155,23,d['Recording settings'],23)
+    def setting(key,value):
+        # 372 px item, 66 px value slot padding, 16 px reclaimed by AutoRow.
+        room=372-66+16-measure(value.encode(),20)
+        assert measure(value.encode(),20)<=200, (code,key,value)
+        test(room,23,d[key],18)
+    for label,choices in [('Record shortcut',['Capture button','Off']),('Recording settings',['After recording']),
+                          ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
+                          ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
+                          ('Save replay with Capture',['Disabled','Double tap','Triple tap'])]:
+        for v in choices: setting(label,d[v])
+    combo='+++'
+    setting('Record shortcut',combo)
+    setting('Start recording',d['Enable module'])
+    for action in ('Start recording','Stop and save','Record now'):
+        setting(action,d['Capture button'])
+        setting(action,combo)
+    setting('Recording visibility','5 / 6')
+    for k in ('Other overlays','Recorded badge','Volume bar','Quick settings','Power menu'):
+        for option in ('On','Off'): setting(k,d[option])
+    setting('Max resolution','1080p')
+    setting('Max frame rate','60 FPS')
+    setting('File format','.mp4')
     for mode in ('Disabled','Double tap','Triple tap'):
         test(331,23,d['Save replay with Capture'],20,d[mode])
     test(296,16,d['System action unavailable'],16)
@@ -97,7 +119,7 @@ for f in sorted((root/'lang').glob('*.json')):
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
     test(176,20,'999.9 MB '+u['FREE'])
-    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.44'))
+    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.64'))
     test(278,19,d['Used: {n}'].replace('{n}','1999.99 GiB'))
     test(331,19,d['Video length'],23,d['Unreadable'])
     for v in ('Filename','Duration'):
@@ -107,14 +129,15 @@ for f in sorted((root/'lang').glob('*.json')):
         test(388,23,'  '+u['BACK'],23,'  '+a,'  '+d['Recordings'])
     for k in ('Filename','Duration'):
         test(388,23,'  '+d[k],23,'  '+u['OK'],'  '+d['Home'])
+    for state in ('On','Off'): test(278,20,d['Runtime log'],20,d[state])
     test(280-measure(b'400 ms',16),16,d['Tap interval'])
     test(350,15,d['Longer intervals delay screenshots'])
     for k in ('Countdown transparency','Badge transparency'):
         test(280-measure(b'100%',16),16,d[k])
     for v in ('Off','Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'):
         test(280-measure(d[v].encode(),16),16,d['Recording badge'])
-    for k in ('Time range','Start time','End time','Video length'):
-        for j in ('Standard','Compact','Full'):test(200,20,d[k]+' · '+d[j])
+    for k in ('Start','End','Length','Range'):
+        for j in ('Standard','Compact','Full'):setting('File naming',d[k]+' · '+d[j])
     for k in ('Start time','End time'):test(331,19,d[k],19,'2026-12-19  23:59:59')
     test(331,44,'1234:59:59',19,'1999.99 GiB')
     test(331,22,d["File format"],20,".mp4")
@@ -127,7 +150,7 @@ for f in sorted((root/'lang').glob('*.json')):
         if '' in k:test(331,16,'9999/9999 · '+d['Files: {n}'].replace('{n}','999'),17,d[k])
     for v in ('On','Off'):
         room=372-66-measure((''+d[v]).encode(),20)+20
-        label=d['sys-module']+'0.9.44'
+        label=d['sys-module']+'0.9.64'
         assert measure(label.encode(),23)<=room,(code,label,room)
         test(room,23,label)
         test(278,23,label)
@@ -138,4 +161,4 @@ for f in sorted((root/'lang').glob('*.json')):
         assert measure(d[k].encode(),20)<306,(code,k)
     assert check(measure,160,19,0,('長い名前é'*40).encode(),None,None)&2
 print(f'{count} layouts, {scaled} scaled, {limited} scrolling, all bounds OK')
-assert limited>=14
+assert limited==14  # only the deliberately long filename in each language

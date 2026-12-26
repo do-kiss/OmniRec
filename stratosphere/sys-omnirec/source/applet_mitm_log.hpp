@@ -1,23 +1,10 @@
-/*
- * applet-mitm - Track B
- * SD-card line logger (libstratosphere fs) + a crash-durable breadcrumb.
- *
- *   sdmc:/sys-omnirec.log   append, one open/write/close per line
- *   sdmc:/sys-omnirec.last  single line: the step currently in flight
- *
- * A hard fatal can lose the tail of the .log before FAT commits; .last is
- * rewritten+closed on every mark, so it survives.
- */
+// Optional session log. Marks and diagnostics share the same file.
 #pragma once
 #include <stratosphere.hpp>
 #include <atomic>
 
 namespace ams::mitm::applet {
 
-    /* Live counters. The heartbeat snapshots these into .last, so even a run
-     * that ends in a forced power-off (which can lose the .log tail before FAT
-     * commits) still tells us how far the module got: did it ever get a
-     * session, did the wrapper chain run, were frames flowing. */
     struct Stats {
         std::atomic<u32> sessions;   /* OnNeedsToAccept calls   */
         std::atomic<u32> getdisp;    /* GetDisplayService calls */
@@ -27,9 +14,10 @@ namespace ams::mitm::applet {
     extern Stats g_stats;
 
     void LogInit();
-    /* M98: true when there is no test arm file (sdmc:/sys-omnirec.armed):
-     * settings come from sdmc:/config/OmniRec/config.ini and the log
-     * is sdmc:/config/OmniRec/log.txt (capped) */
+    void LogSession(bool enabled);
+    bool LogEnable(bool enabled);
+    void LogEndSession();
+    void LogSyncClock();
     extern bool g_release_mode;
     extern u32 g_arm_probe_rc;    /* GetEntryType(applet-mitm.armed) at boot */
     void LogLine(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -54,7 +42,7 @@ namespace ams::mitm::applet {
      * written to the SD card then; LogFlushHeld writes what was held once it
      * has stopped (the heartbeat calls it) */
     bool LogQuiet();
-    bool LogAll();     /* v0.7.24: log-all.txt - every line written at once */
+
     void LogFlushHeld();
     void LogFlushStale();   /* v0.7.20: held while a game runs - written once they are a minute old */
     /* whatever is held, written now - before a fatal */
@@ -85,7 +73,6 @@ namespace ams::mitm::applet {
         }                                                                                                 \
     } while (0)
 
-    /* breadcrumb: overwrite sdmc:/sys-omnirec.last, then LogLine("-> what") */
     void LogMark(const char *what);
 
     /* M57 - USB bulk transport. Implemented in applet_mitm_main.cpp, where the

@@ -77,12 +77,18 @@ constexpr uint32_t Default=withHoldStep(withPosition(withCountdown(
     withTransparency(withMode(1,Capture),DefaultCapsuleAlpha),3),2),3);
 constexpr unsigned GapMin=100, GapStep=10, GapMaxStep=30, DefaultGapStep=8;
 constexpr unsigned gapMs(unsigned step) { return GapMin+step*GapStep; }
+enum class VideoLayer : uint8_t { Menu, Overlays, Badge, Volume, Quick, Power, Count };
+constexpr unsigned LayerCount=unsigned(VideoLayer::Count);
+constexpr uint8_t layerBit(VideoLayer layer) { return 1u<<unsigned(layer); }
+constexpr uint8_t AllLayers=(1u<<LayerCount)-1;
+constexpr uint8_t DefaultLayers=AllLayers^layerBit(VideoLayer::Badge);
 struct Preferences {
     uint32_t config=Default;
     uint32_t countdownAlpha=DefaultCountdownAlpha;
     bool mp4=false;
     uint8_t replay=1; // 0 disabled, 1 double tap, 2 triple tap
     uint8_t gapStep=DefaultGapStep;
+    uint8_t layers=DefaultLayers;
 };
 constexpr uint64_t updateRequest(uint32_t raw,unsigned countAlpha) {
     // High word zero means keep the saved countdown value (e.g. shortcut edits).
@@ -99,11 +105,20 @@ constexpr uint64_t replayRequest(uint32_t raw,unsigned mode) {
 constexpr uint64_t tapGapRequest(uint32_t raw,unsigned step) {
     return raw | (uint64_t(step+1)<<56);
 }
+constexpr uint64_t layerRequest(uint32_t raw,VideoLayer layer,bool enabled) {
+    return raw | (uint64_t(0xf2u+2u*unsigned(layer)+enabled)<<56);
+}
 constexpr bool blockCapture(uint32_t raw) {
     return shortcutMode(raw)==Capture;
 }
 inline bool applyUpdate(Preferences& prefs,uint64_t request) {
     const unsigned alpha=(request>>32)&255, format=(request>>40)&255, capture=(request>>48)&255, gap=request>>56;
+    if(gap>=0xf2 && gap<0xf2+2*LayerCount) {
+        if(alpha || format || capture || !valid(uint32_t(request))) return false;
+        const auto bit=1u<<((gap-0xf2)/2);
+        prefs.layers=(gap&1)?prefs.layers|bit:prefs.layers&~bit;
+        return true;
+    }
     if(!valid(uint32_t(request)) || alpha>101 || format>2 || capture>3 || gap>GapMaxStep+1) return false;
     prefs.config=uint32_t(request);
     if(alpha) prefs.countdownAlpha=alpha-1;
@@ -125,7 +140,7 @@ struct Info {
     uint8_t recordingId[16];
     uint32_t enabled, busy;
     uint8_t countdownAlpha, gapStep;
-    uint8_t format, captureStatus; // low two bits: replay mode, bit 2: mapping failed
+    uint8_t videoFlags, captureStatus; // video: bit 0 MP4, bits 1..6 layers. Capture: replay mode and failure bit.
     uint32_t connections;
 };
 static_assert(sizeof(Info)==128);

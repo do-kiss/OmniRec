@@ -1,35 +1,18 @@
 // OmniRec controller. Only acquire VI and a framebuffer for visible scenes.
 #include <switch.h>
+#include "../../stratosphere/sys-omnirec/source/launcher_protocol.h"
 #include "../../stratosphere/sys-omnirec/source/omni_version.h"
 #include <string.h>
 
-u32 __nx_applet_type=AppletType_None;
 u32 __nx_nv_transfermem_size=0x40000;
 NvServiceType __nx_nv_service_type=NvServiceType_System;
 extern u64 __nx_vi_layer_id;
-static bool sm_ready;
 static Service ctl;
 static ViDisplay display;
 static ViLayer layer;
 static NWindow window;
 static Framebuffer fb;
 
-void __libnx_initheap(void) {
-    static u8 heap[0xf0000] __attribute__((aligned(4096)));
-    extern char *fake_heap_start,*fake_heap_end;
-    fake_heap_start=(char*)heap;
-    fake_heap_end=fake_heap_start+sizeof heap;
-}
-void __appInit(void) {
-    sm_ready=R_SUCCEEDED(smInitialize());
-    if(sm_ready && R_SUCCEEDED(setsysInitialize())) {
-        SetSysFirmwareVersion fw;
-        if(R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
-            hosversionSet(MAKEHOSVERSION(fw.major,fw.minor,fw.micro));
-        setsysExit();
-    }
-}
-void __appExit(void) { if(sm_ready) smExit(); }
 #include "indicator.h"
 static unsigned countAlpha,capAlpha;
 static u32 indicator(void) {
@@ -104,7 +87,7 @@ static void showHud(void) {
             }
         } else began=confirmed=0;
         if(counting) motion=(HudTransition){.armed=1};
-        bool moving=scene==ReturnScene || (card && age<400);
+        bool moving=state==10 || scene==ReturnScene || (card && age<400);
         if(state==1 || state==4) {
             age=outwardAge(&motion,state==1,now);
             scene=age<ExpandStart?4:1;
@@ -112,7 +95,7 @@ static void showHud(void) {
             moving=motion.armed && (state==1 || !motion.parked);
         }
         // Throttle countdown packets independently of the 1 ms source clock.
-        if((last&15)!=state || (!counting && packet!=last) ||
+        if((last&15)!=state || (!counting && state!=10 && packet!=last) ||
            ((moving || counting || card) && now>=next)) {
             HudPose p=hudPose(scene,age);
             if(p.x!=layerX || p.y!=layerY) {
@@ -155,11 +138,12 @@ finish:
     serviceDispatch(&ctl,23); // Acknowledge after destroying the layer.
 }
 
-void Launcher(void);
+void Launcher(bool warm);
 bool Running(u64 tid);
-u32 __nx_fs_num_sessions=1;
-int main(void) {
-    if(!sm_ready || R_FAILED(pmdmntInitialize())) return 1;
+void ConnectMappingService(void);
+void ReportMappingProbe(Service *service);
+bool MappingSessionActive(void);
+int RunController(u64 expected,bool warm) {
     const u64 core=0x420000000524543Aull;
     // A may already have committed to unregistering. Allow one cold
     // restart in that case, never restart after an intentional shutdown.
@@ -168,7 +152,7 @@ int main(void) {
     for(int n=0;n<400;++n) {
         if(!Running(core)) {
             if(launched) break;
-            Launcher();
+            Launcher(warm);
             launched=true;
             if(!Running(core)) break;
         }
@@ -178,10 +162,15 @@ int main(void) {
             // A parked process can outlive a file replacement. Never revive
             // a different build or drive its HUD with this controller.
             const u64 probe=0;
-            u64 actual=0,expected=0;
+            u64 actual=0;
             _Static_assert(sizeof(OMNI_VERSION)<=8,"version IPC size");
-            memcpy(&expected,OMNI_VERSION,sizeof(OMNI_VERSION));
             if(R_FAILED(serviceDispatchInOut(&ctl,30,probe,actual)) || actual!=expected) {
+                serviceClose(&ctl);
+                break;
+            }
+            const u32 abi=OMNI_LAUNCH_ABI;
+            u32 accepted=0;
+            if(R_FAILED(serviceDispatchInOut(&ctl,35,abi,accepted)) || accepted!=abi) {
                 serviceClose(&ctl);
                 break;
             }
@@ -194,11 +183,19 @@ int main(void) {
         }
         svcSleepThread(25000000);
     }
-    pmdmntExit();
     if(!enabled) return 1;
+    ConnectMappingService();
+    ReportMappingProbe(&ctl);
     for(;;) {
         u32 state=0;
-        if(R_FAILED(serviceDispatchOut(&ctl,27,state)) || !state) break;
+        if(R_FAILED(serviceDispatchOut(&ctl,27,state))) break;
+        if(!state) {
+            if(!MappingSessionActive()) break;
+            // Keep serving the existing HOME session without starting the HUD.
+            svcSleepThread(200000000);
+            continue;
+        }
+        ReportMappingProbe(&ctl);
         if(state==2) showHud();
         svcSleepThread(50000000);
     }

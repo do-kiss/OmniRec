@@ -2,6 +2,7 @@
 // No listener, beacon or socket. One producer, synchronous buffered SD output.
 #include "applet_mitm_net.hpp"
 #include "applet_mitm_audio.hpp"
+#include "applet_mitm_overlay.hpp"
 #include "applet_mitm_log.hpp"
 #include "applet_mitm_nv.hpp"
 #include "control.h"
@@ -169,6 +170,7 @@ constinit std::atomic<u8> replayMode{1};
 constinit std::atomic<u8> gapStep{omnirec::DefaultGapStep};
 constinit bool captureFailed=false;
 constinit std::atomic<bool> useMp4{false};
+constinit std::atomic<u8> recordedLayers{omnirec::DefaultLayers};
 constinit std::atomic<u32> countAlpha{omnirec::DefaultCountdownAlpha};
 constinit std::atomic<u32> settings{omnirec::Default},current{omnirec::Default};
 constinit std::atomic<bool> keyRequest{false};
@@ -176,6 +178,9 @@ constinit std::atomic<bool> dotWanted{false},dotLive{false},pending{false};
 constinit std::atomic<u64> firstFrameMs{0},stopUntil{0};
 constinit std::atomic<u32> finalSeconds{0},finishScene{0},finishStyle{0};
 constinit omnirec::CountdownClock deadline{};
+// Publish the original ring and its start tick together. The two clients
+// sample the same animation even when the user changes UI mid-transition.
+constinit std::atomic<u64> cancelledAt{0};
 constinit std::atomic<u64> menuUntil{0};
 // A launcher already connected before the VI hook cannot report a final
 // transparent frame. Suppress its indicator until another combo or a new VI session.
@@ -247,11 +252,15 @@ constinit CaptureButton<RecordingFile> captureButton{};
 bool saveSettings(const omnirec::Preferences& prefs) {
     return omnirec::ini::change<RecordingFile>(&prefs,nullptr);
 }
+bool logging=false;
 void loadSettings() {
     omnirec::ini::Config config{};
     if(!omnirec::ini::load<RecordingFile>(config)) LogLine("config.ini: failed to load or initialize settings");
+    logging=config.logging;
+    LogSession(logging);
     settings=config.recording.config;
     useMp4=config.recording.mp4;
+    recordedLayers=config.recording.layers;
     replayMode=config.recording.replay;
     gapStep=config.recording.gapStep;
     countAlpha=config.recording.countdownAlpha;
@@ -271,6 +280,7 @@ void stop(const char *why) {
     finishScene=5;
     stopUntil=UINT64_MAX;
     active=false;
+    CloseMenuPlane();
     dotWanted=false;
     auto suppressed=Session::Suppressed;
     session.compare_exchange_strong(suppressed,Session::Cold);
@@ -337,7 +347,10 @@ void pollUnload(u64 now) {
             const auto &e=drain::entries[j];
             if(e.count) total+=(counts[j]=e.count(e.manager));
         }
-        const bool gone=!total && DonorIdle() && processGone(0x420000000524543Bull)
+        // A resident controller owns HOME's HID connection, not a capture
+        // service. Wait for its layer to close, but not for HOME to exit.
+        const bool gone=!total && DonorIdle()
+                         && ((drain::reconnectable && !dotLive) || processGone(0x420000000524543Bull))
                          && processGone(0x420000000524543Cull);
         {
             std::scoped_lock lk(mutex);
@@ -439,6 +452,7 @@ void poll(void *) {
             session.compare_exchange_strong(suppressed,Session::Cold);
             stopUntil=0;
             menuSave=false;
+            cancelledAt=0;
             deadline.start(nowMs()+omnirec::countdown(settings.load())*1000);
             const bool sound=!(settings.load()&8);
             if(sound) ++audioSession;
@@ -460,8 +474,10 @@ void poll(void *) {
             rec.rate=omnirec::fps(current.load());
             rec.soundEnabled=!(current.load()&8);
             rec.mp4=useMp4.load();
+            LogLine("overlays: recorded layers=0x%02x",unsigned(recordedLayers.load()));
             rec.sink.reset(omnirec::naming(current.load()),rec.mp4);
             ViewerLockSize(true);
+            firstFrameMs=0;
             elapsed=0;
             rec.sink.status("Waiting for video");
             g_viewer_key_request=true;
@@ -505,9 +521,9 @@ bool NetSendBuffer(const void *data,size_t len) {
         stop("Stream or write error");
         return false;
     }
-    if(rec.opened && !(current.load()&256) && !dotWanted.load()) {
+    if(rec.opened && !firstFrameMs.load()) {
         firstFrameMs=armTicksToNs(rec.sink.started)/1000000;
-        dotWanted=true;
+        dotWanted=!(current.load()&256);
     }
     if(!wasWaiting && rec.waiting) g_viewer_key_request=true;
     return true;
@@ -544,8 +560,11 @@ uint32_t setBackground(uint32_t enable) {
         captureFailed=true;
         LogLine("capture: mapping failed, system actions unchanged");
     }
+    if(enable) LogSession(logging);
+    else LogEndSession();
     keyRequest=false;
     ams::drain::request(!enable);
+    if(!enable) cancelledAt=0;
     background=enable!=0;
     rec.sink.status(enable?"Ready":"Module off");
     return 0;
@@ -571,10 +590,10 @@ Info snapshot() {
     Info i{};
     i.countdownAlpha=countAlpha.load();
     i.gapStep=gapStep.load();
-    i.format=useMp4.load();
+    i.videoFlags=useMp4.load() | (recordedLayers.load()<<1);
     i.captureStatus=replayMode.load() | (captureFailed?4:0);
-    i.enabled=background.load();
     i.connections=ams::drain::connections.load();
+    i.enabled=background.load();
     i.busy=backgroundBusy();
     i.active=pending?2:active.load();
     if(i.active==1) std::memcpy(i.recordingId,rec.recordingId,sizeof i.recordingId);
@@ -594,7 +613,18 @@ uint32_t configure(uint64_t request) {
     std::scoped_lock lk(mutex);
     if(drain::committed) return 3;
     if(active || pending || g_tx_net.load()) return 1;
-    Preferences prefs{raw,countAlpha.load(),useMp4.load(),replayMode.load(),gapStep.load()};
+    if(request==ini::LogOn || request==ini::LogOff) {
+        const bool on=request==ini::LogOn;
+        if(on && background.load() && !LogEnable(true)) return 3;
+        if(!ini::change<RecordingFile>(nullptr,nullptr,&on)) {
+            if(!logging) LogEnable(false);
+            return 3;
+        }
+        logging=on;
+        if(!on) LogEnable(false);
+        return 0;
+    }
+    Preferences prefs{raw,countAlpha.load(),useMp4.load(),replayMode.load(),gapStep.load(),recordedLayers.load()};
     if(!applyUpdate(prefs,request)) return 2;
     if(effective(raw,launchMask.load(),reservedKeys.load())!=raw) return 4;
     const bool previous=captureButton.active();
@@ -611,11 +641,27 @@ uint32_t configure(uint64_t request) {
     gapStep=prefs.gapStep;
     countAlpha=prefs.countdownAlpha;
     useMp4=prefs.mp4;
+    recordedLayers=prefs.layers;
     ams::mitm::applet::settings=raw;
     return 0;
 }
 uint32_t liveSettings() { return current.load(); }
+static uint32_t cancelPacket(uint64_t now) {
+    const auto snapshot=cancelledAt.load();
+    if(!snapshot) return 0;
+    const auto start=snapshot>>13;
+    const auto age=now>start?now-start:0;
+    // Scene 10: 10 bits of remaining time and 8 bits of age in 5 ms
+    // units, separated by 3 bits for the original countdown in seconds.
+    // Extend the fully visible label by 625 ms without slowing either
+    // transition or changing the 8-bit timeline used by a resident HUD.
+    constexpr uint64_t hold=625,still=700;
+    if(age>=1250+hold) return 0;
+    const auto frame=age<=still?age:age<still+hold?still:age-hold;
+    return 10u|(countAlpha.load()<<4)|(uint32_t(snapshot&8191)<<11)|(uint32_t(frame/5)<<24);
+}
 static uint32_t scenePacket(uint64_t now) {
+    if(const auto cancel=cancelPacket(now)) return cancel;
     // Bits 0..3 hold the scene, 4..10 the transparency percentage. For save cards bit 31
     // skips the return flight when there was no recording capsule.
     const auto end=stopUntil.load();
@@ -647,6 +693,17 @@ uint32_t dotState() {
     return packet;
 }
 // No recorder mutex here: the UI can animate during a blocking SD flush.
+bool recordsLayer(VideoLayer layer) { return recordedLayers.load() & layerBit(layer); }
+// Independent of the display HUD and its VI sessions. Zero means hidden.
+uint32_t videoBadge() {
+    if(!recordsLayer(VideoLayer::Badge) || !active.load()) return 0;
+    const auto start=firstFrameMs.load(),now=nowMs();
+    const auto raw=current.load();
+    if(!start || now<start || transparency(raw)>=100) return 0;
+    return 0x80000000u | (position(raw)<<26) | (transparency(raw)<<19) |
+           uint32_t(((now-start)/1000)%360000);
+}
+bool wantsMenuFrame() { return active.load() && recordsLayer(VideoLayer::Menu); }
 uint32_t menuPacket() {
     const auto now=nowMs();
     const bool watching=menuWatching.load() && menuVisible(now);
@@ -655,6 +712,8 @@ uint32_t menuPacket() {
     const auto scene=packet&15;
     if(scene<5 || scene>8) {
         menuWatching=true;
+        // Bit 31 is available only in live/hidden/waiting menu packets.
+        if((scene==0 || scene==1 || scene==4) && wantsMenuFrame()) return packet|0x80000000u;
         return packet;
     }
     // Only the menu that was already on screen can take over a shortcut save.
@@ -680,6 +739,8 @@ static void countdownGesture(CountdownClock::Input source,Gesture event) {
     if(event==Gesture::Release) { deadline.release(source,now); return; }
     // Only a gesture that began on this countdown may cancel it.
     if(!deadline.held(source) || deadline.until(now)<=now) return;
+    const auto left=deadline.until(now)-now;
+    cancelledAt=(now<<13)|(uint64_t(countdown(settings.load()))<<10)|((left+4)/5);
     deadline.start(0);
     pending=false;
     rec.sink.status("Ready");
@@ -714,7 +775,7 @@ uint32_t controllerState() {
     if(menuVisible(now) || session==Session::Suppressed) return 1;
     const auto raw=current.load();
     const bool waiting=active && !(raw&256) && omnirec::countdown(raw)>0;
-    return (deadline.until(now)>now || (stopUntil.load()>now && !menuSave) ||
+    return (cancelPacket(now) || deadline.until(now)>now || (stopUntil.load()>now && !menuSave) ||
             waiting || dotWanted.load()) ? 2 : 1;
 }
 void saveShown() {
@@ -748,6 +809,10 @@ bool menuKeys(uint32_t held) {
     }
     prev=down;
     return down;
+}
+uint32_t captureMapping(uint64_t pad,bool& cached) {
+    if(!background.load()) return MappingInactive;
+    return captureButton.mappingResult(HidsysUniquePadId{pad},&cached);
 }
 bool captureHeld(bool shared,bool allowTap,bool& fast) {
     return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()));

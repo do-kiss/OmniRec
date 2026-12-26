@@ -46,10 +46,6 @@ namespace ams {
 
     namespace {
 
-        /* v0.7.13: 96 KB, was 1 MB - every custom sysmodule shares a few MB
-         * of the System group with am (#15), and the most ever in use was
-         * 17 KB (Run v0713-ballast4-late: a game, the HOME menu, applets),
-         * plus SyncSoundPatches' 44 KB for a moment at boot */
         constexpr size_t MallocBufferSize = 96_KB;
         alignas(os::MemoryPageSize) constinit u8 g_malloc_buffer[MallocBufferSize];
 
@@ -514,31 +510,15 @@ namespace ams {
             LogAppletLimits("ballast");
         }
 
-        /* v0.7.13: the launcher (420000000524543B, launcher.c) holds the
-         * boot2.flag and starts the module once the system has booted - at
-         * boot, the module's memory came out of the System group the system
-         * still needed ~7.2 MB of, and am fataled (2001-0132, #15). An older
-         * install's own boot2.flag is moved to the launcher; started by it in
-         * the first minute, the module exits at once (its memory goes back
-         * before the system needs it) and the launcher starts it later. */
+        // Only the launcher owns the autostart flag. Consume its short-lived
+        // boot token so an early manual launch cannot exhaust system memory.
         bool StartedInTime() {
-            constexpr const char *OwnFlag = "sdmc:/atmosphere/contents/420000000524543A/flags/boot2.flag";
-            constexpr const char *LauncherFlag = "sdmc:/atmosphere/contents/420000000524543B/flags/boot2.flag";
-            constexpr const char *Go = "sdmc:/config/OmniRec/launch.txt";
-            fs::DirectoryEntryType t;
-            if (R_SUCCEEDED(fs::GetEntryType(std::addressof(t), OwnFlag))) {
-                static_cast<void>(fs::CreateDirectory("sdmc:/atmosphere/contents/420000000524543B/flags"));
-                static_cast<void>(fs::CreateFile(LauncherFlag, 0));
-                static_cast<void>(fs::DeleteFile(OwnFlag));
-                mitm::applet::LogLine("boot2.flag moved to the launcher (420000000524543B): it starts OmniRec after the system has booted");
-            }
-            /* sysmodule managers list the launcher's toolbox.json now */
-            static_cast<void>(fs::DeleteFile("sdmc:/atmosphere/contents/420000000524543A/toolbox.json"));
+            constexpr const char *Go = "sdmc:/config/OmniRec/launch.tmp";
             u64 at = 0;
             {
                 fs::FileHandle f;
                 if (R_SUCCEEDED(fs::OpenFile(std::addressof(f), Go, fs::OpenMode_Read))) {
-                    char b[24] = {};
+                    char b[32] = {};
                     size_t n = 0;
                     static_cast<void>(fs::ReadFile(std::addressof(n), f, 0, b, sizeof(b) - 1));
                     fs::CloseFile(f);
@@ -553,21 +533,8 @@ namespace ams {
                                       static_cast<unsigned long long>(now / 1000), static_cast<unsigned long long>(now % 1000));
                 return false;
             }
-            /* what the launcher saw - in this log, for reports */
-            fs::FileHandle f;
-            if (R_SUCCEEDED(fs::OpenFile(std::addressof(f), "sdmc:/config/OmniRec/launcher.txt", fs::OpenMode_Read))) {
-                char b[768] = {};
-                size_t n = 0;
-                static_cast<void>(fs::ReadFile(std::addressof(n), f, 0, b, sizeof(b) - 1));
-                fs::CloseFile(f);
-                for (char *line = b; line != nullptr && *line != 0; ) {
-                    char *nl = std::strchr(line, '\n');
-                    if (nl != nullptr) { *nl = 0; }
-                    if (*line != 0) { mitm::applet::LogLine("launcher: %s", line); }
-                    line = nl != nullptr ? nl + 1 : nullptr;
-                }
-            }
-            if (!by_launcher) { mitm::applet::LogLine("started by hand, %llu s after boot", static_cast<unsigned long long>(now / 1000)); }
+            if(by_launcher) mitm::applet::LogLine("launcher: started at %llu ms after boot",(unsigned long long)at);
+            else { mitm::applet::LogLine("started by hand, %llu s after boot", static_cast<unsigned long long>(now / 1000)); }
             return true;
         }
 
@@ -585,6 +552,7 @@ namespace ams {
                 /* v0.7.15 (#33): no breadcrumb while a stream runs - its SD
                  * writes every 3 s showed as a latency spike in the viewer
                  * (vbezniskotempo measured it gone without them) */
+                mitm::applet::LogSyncClock();
                 if (mitm::applet::LogQuiet()) { mitm::applet::LogFlushStale(); continue; }
                 mitm::applet::LogFlushHeld();
                 char b[96];
@@ -596,63 +564,6 @@ namespace ams {
                 mitm::applet::LogMark(b);
                 mitm::applet::FlushNvdrvRecords();
             }
-        }
-
-        /* ---- opt-in arm file ----------------------------------------------
-         * Nothing touches nvdrv/VIC unless sdmc:/sys-omnirec.armed exists and
-         * contains "vic". Default is a pure observer, i.e. M7d behaviour. */
-        /* Called once per flag at boot; the file is a single short line. */
-        /* v0.7.4: "Sound in no-record games" (common/sound_patch.hpp) is a copy
-         * of the bundled dvr-patches in atmosphere/exefs_patches. While it is
-         * on, refresh that copy from the bundle - an update of OmniRec
-         * brings patches for a new firmware, and am reads them next boot. */
-        void SyncSoundPatches() {
-            constexpr const char *Bundled = "sdmc:/config/OmniRec/dvr-patches";
-            constexpr const char *Ours    = "sdmc:/atmosphere/exefs_patches/OmniRec-sound";
-            fs::DirectoryEntryType t;
-            if (R_FAILED(fs::GetEntryType(std::addressof(t), Ours)) || t != fs::DirectoryEntryType_Directory) { return; }
-            fs::DirectoryHandle d;
-            if (R_FAILED(fs::OpenDirectory(std::addressof(d), Bundled, fs::OpenDirectoryMode_File))) { return; }
-            /* v0.7.13: from malloc for this moment at boot, not 44 KB of .bss
-             * (the System group, #15) */
-            struct Scratch { fs::DirectoryEntry entries[48]; u8 a[4096], b[4096]; };
-            std::unique_ptr<Scratch> scratch(new (std::nothrow) Scratch);
-            if (!scratch) { fs::CloseDirectory(d); return; }
-            fs::DirectoryEntry *entries = scratch->entries;
-            s64 n = 0;
-            const Result rr = fs::ReadDirectory(std::addressof(n), entries, d, 48);
-            fs::CloseDirectory(d);
-            if (R_FAILED(rr)) { return; }
-            u32 updated = 0, same = 0;
-            u8 *a = scratch->a, *b = scratch->b;
-            auto read_all = [](const char *path, u8 *buf, size_t cap, size_t *len) -> bool {
-                fs::FileHandle f;
-                if (R_FAILED(fs::OpenFile(std::addressof(f), path, fs::OpenMode_Read))) { return false; }
-                s64 sz = 0;
-                bool ok = R_SUCCEEDED(fs::GetFileSize(std::addressof(sz), f)) && sz > 0 && static_cast<size_t>(sz) <= cap &&
-                          R_SUCCEEDED(fs::ReadFile(f, 0, buf, static_cast<size_t>(sz)));
-                fs::CloseFile(f);
-                *len = ok ? static_cast<size_t>(sz) : 0;
-                return ok;
-            };
-            for (s64 i = 0; i < n; ++i) {
-                const char *name = entries[i].name;
-                const size_t nl = std::strlen(name);
-                if (nl < 5 || (std::strcmp(name + nl - 4, ".ips") != 0 && std::strcmp(name + nl - 4, ".IPS") != 0)) { continue; }
-                char from[256], to[256];
-                std::snprintf(from, sizeof(from), "%s/%s", Bundled, name);
-                std::snprintf(to, sizeof(to), "%s/%s", Ours, name);
-                size_t la = 0, lb = 0;
-                if (!read_all(from, a, sizeof(scratch->a), std::addressof(la))) { continue; }
-                if (read_all(to, b, sizeof(scratch->b), std::addressof(lb)) && la == lb && std::memcmp(a, b, la) == 0) { ++same; continue; }
-                fs::DeleteFile(to);
-                fs::FileHandle f;
-                if (R_SUCCEEDED(fs::CreateFile(to, static_cast<s64>(la))) && R_SUCCEEDED(fs::OpenFile(std::addressof(f), to, fs::OpenMode_Write))) {
-                    if (R_SUCCEEDED(fs::WriteFile(f, 0, a, la, fs::WriteOption::Flush))) { ++updated; }
-                    fs::CloseFile(f);
-                }
-            }
-            mitm::applet::LogLine("sound in no-record games: on (dvr-patches, %u current, %u refreshed from the bundle)", same, updated);
         }
 
         [[maybe_unused]] size_t ReadFileText(const char *path, char *buf, size_t cap) {
@@ -711,11 +622,6 @@ namespace ams {
             mitm::applet::g_nvstream_gop  = mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "nvgop", 0);
             mitm::applet::g_cap720_armed  = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "cap720");
             mitm::applet::g_anyfw_armed   = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "anyfw");
-            mitm::applet::g_shot_enabled.store(mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "shot"));
-            mitm::applet::g_shot_combo.store(std::min(mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "shotkey", 0), 4u));
-            mitm::applet::g_shot_mask.store(mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "shotmask", 0) & sft::shotbuttons::AllButtons);
-            mitm::applet::g_shot_capture.store(mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "shotcap"));
-            mitm::applet::g_shot_album.store(mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "shotalbum"));
             mitm::applet::g_stream_volume.store(sft::volume::Normalize(mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "streamvol", 100)));
             mitm::applet::g_audio_enabled.store(mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "audio"));
             mitm::applet::g_nvab_armed = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "nvab");
@@ -1171,6 +1077,7 @@ namespace ams {
         os::SetThreadNamePointer(os::GetCurrentThread(), "OmniRec.Main");
 
         mitm::applet::LogInit();
+        mitm::applet::LoadRecordingSettings();
         if (!StartedInTime()) { return; }
         LogAppletLimits("main start");
 
@@ -1195,7 +1102,7 @@ namespace ams {
         /* M76: this line used to print jpg=off before jpg was parsed, and
          * called every build a "read-only observer". The flag dump below is
          * the record of what this boot armed. */
-        mitm::applet::LogLine("sys-omnirec v0.9.44: up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
+        mitm::applet::LogLine("sys-omnirec v0.9.64: up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
                               mitm::applet::g_grc_armed ? "ARMED" : "off",
                               ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
         {
@@ -1213,7 +1120,6 @@ namespace ams {
                                       ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
             }
         }
-        SyncSoundPatches();
 
         mitm::applet::g_vic_armed   = ArmFileContains("vic");
         mitm::applet::g_vic_execute = ArmFileContains("exec");
@@ -1266,22 +1172,14 @@ namespace ams {
         mitm::applet::g_nv1080_n      = ArmFileNumber("nv1080", 120);
         mitm::applet::g_cap720_armed  = ArmFileContains("cap720");
         mitm::applet::g_anyfw_armed   = ArmFileContains("anyfw");
-        mitm::applet::g_shot_enabled.store(ArmFileContains("shot"));
-        mitm::applet::g_shot_combo.store(std::min(ArmFileNumber("shotkey", 0), 4u));
-        mitm::applet::g_shot_mask.store(ArmFileNumber("shotmask", 0) & sft::shotbuttons::AllButtons);
-        mitm::applet::g_shot_capture.store(ArmFileContains("shotcap"));
-        mitm::applet::g_shot_album.store(ArmFileContains("shotalbum"));
-        mitm::applet::NoteAlbumPath();   /* v0.7.11: for the manager's gallery */
         mitm::applet::g_stream_volume.store(sft::volume::Normalize(ArmFileNumber("streamvol", 100)));
         mitm::applet::g_audio_enabled.store(ArmFileContains("audio"));
         mitm::applet::LogLine("install type from GetEntryType(sdmc:/sys-omnirec.armed) rc=0x%x", mitm::applet::g_arm_probe_rc);
-        if (mitm::applet::LogAll()) { mitm::applet::LogLine("log: log-all.txt is there - every line is written at once (a stream may hitch on each write)"); }
+
         mitm::applet::LogLine("%s: %.*s", mitm::applet::g_release_mode ? "release install, sdmc:/config/OmniRec/config.ini ->" : "TEST install, sdmc:/sys-omnirec.armed",
                               static_cast<int>(g_arm_len), g_arm_buf);
         /* live is a mode of the H.264 stream: everything nvstream sets up, it needs */
         if (mitm::applet::g_live_armed) { mitm::applet::g_nvstream_armed = true; }
-        /* M97: the overlay's on/off switch, remembered on the SD */
-        mitm::applet::LoadStreamEnabled();
         mitm::applet::LoadExcluded();
         if (!mitm::applet::g_live_armed) { mitm::applet::g_live_state.store(mitm::applet::LiveState_NotArmed); }
         mitm::applet::g_nvp_armed     = ArmFileContains("nvp");
@@ -1371,10 +1269,9 @@ namespace ams {
         mitm::applet::NoteThread(std::addressof(g_hb_thread));
         mitm::applet::LogMark("main:heartbeat_started");
 
-        mitm::applet::LoadRecordingSettings();
         mitm::applet::StartControlService();
         mitm::applet::StartAppWatch();
-        mitm::applet::StartShotInput();   /* idle, and hid untouched, until screenshots are on */
+        mitm::applet::StartRecordingInput();
         mitm::applet::StartAudio();
         mitm::applet::SoundProbeStart();   /* v0.7.14 research: off without probe-sound.txt */
         mitm::applet::OvlProbeStart();     /* v0.7.14 research: off without probe-ovl.txt */

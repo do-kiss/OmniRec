@@ -8,6 +8,7 @@ namespace ams::drain {
     inline constinit std::atomic<bool> ready{}, closed{};
     inline constinit std::atomic<unsigned> generation{}, connections{};
     inline constinit bool committed{};
+    inline constinit std::atomic<bool> reconnectable{};
     inline void request(bool disable) {
         closed = disable;
         connections = 0;

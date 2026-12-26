@@ -1,5 +1,10 @@
 #include "applet_mitm_log.hpp"
 #include "applet_mitm_nv.hpp"
+#include "applet_mitm_sm.hpp"
+#include "omni_version.h"
+#include "control.h"
+#include "timestamps.hpp"
+#include <stratosphere/fs/fs_filesystem_for_debug.hpp>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -17,12 +22,40 @@ namespace ams::mitm::applet {
 
     namespace {
 
-        const char *LogPath  = "sdmc:/sys-omnirec.log";
-        const char *LastPath = "sdmc:/sys-omnirec.last";
-        /* M98: a release install logs into its config folder, and stops at
-         * 4 MB - a test run's log is read the same day; a user's can run
-         * for weeks of boots without anyone looking */
-        constexpr s64 ReleaseLogCap = 4 * 1024 * 1024;
+        constexpr char LogDir[]=OMNI_CONFIG_DIR "/log";
+        constinit char LogPath[128]{};
+        constinit omnirec::dates::Stamp start{};
+        constinit bool session=false;
+        constinit u64 clockMs=0;
+        constinit unsigned localSeconds=0;
+        struct Clock {
+            omnirec::dates::Stamp stamp{};
+            u64 ms{};
+            unsigned seconds{};
+            int offset{};
+        };
+        Clock readClock() {
+            Clock value{};
+            SmUse sm;
+            if(!sm.ok() || R_FAILED(timeInitialize())) return value;
+            u64 posix=0;
+            TimeCalendarTime ct{};
+            TimeCalendarAdditionalInfo zone{};
+            if(R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock,&posix)) &&
+               R_SUCCEEDED(timeToCalendarTimeWithMyRule(posix,&ct,&zone))) {
+                value.stamp.set(posix,ct.year,ct.month,ct.day,ct.hour,ct.minute,ct.second,zone.offset);
+                value.ms=armTicksToNs(armGetSystemTick())/1000000;
+                value.seconds=ct.hour*3600+ct.minute*60+ct.second;
+                value.offset=zone.offset;
+            }
+            timeExit();
+            return value;
+        }
+        void syncClock(const Clock& value) {
+            if(!value.stamp.posix) return;
+            localSeconds=value.seconds;
+            clockMs=value.ms;
+        }
         constinit os::SdkMutex g_lock;
         constinit bool g_ready = false;
         /* v0.7.10: held in memory while a teardown races an applet - each
@@ -36,20 +69,11 @@ namespace ams::mitm::applet {
             fs::FileHandle f;
             if (R_FAILED(fs::OpenFile(std::addressof(f), LogPath, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) { return; }
             s64 size = 0;
-            static_cast<void>(fs::GetFileSize(std::addressof(size), f));
-            if (g_release_mode && size > ReleaseLogCap) { fs::CloseFile(f); return; }
-            static_cast<void>(fs::WriteFile(f, size, data, n, fs::WriteOption::Flush));
+            if(R_SUCCEEDED(fs::GetFileSize(std::addressof(size), f)))
+                static_cast<void>(fs::WriteFile(f, size, data, n, fs::WriteOption::Flush));
             fs::CloseFile(f);
         }
 
-        void WriteWhole(const char *path, const char *data, size_t len) {
-            fs::DeleteFile(path);
-            if (R_FAILED(fs::CreateFile(path, static_cast<s64>(len)))) { return; }
-            fs::FileHandle f;
-            if (R_FAILED(fs::OpenFile(std::addressof(f), path, fs::OpenMode_Write))) { return; }
-            static_cast<void>(fs::WriteFile(f, 0, data, len, fs::WriteOption::Flush));
-            fs::CloseFile(f);
-        }
         /* v0.7.15 (#33): lines held while a stream ran and dropped (the
          * oldest) once the buffer was full */
         constinit u32 g_held_dropped = 0;
@@ -66,13 +90,7 @@ namespace ams::mitm::applet {
          * with the stream off. Held lines go out in one write a minute, when
          * 8 KB are held, or when the game closes. */
         bool GameQuiet() { return g_release_mode && g_app_pid.load(std::memory_order_relaxed) != 0; }
-        /* v0.7.24 (#98): config/OmniRec/log-all.txt writes every
-         * line at once, streaming or not - a console that froze lost the lines
-         * held for later, the ones that say what happened (Dragon Quest XI: the
-         * log stops at a restart for a new picture size). The stream may hitch
-         * on each write; for finding a freeze, not for playing. */
-        constinit bool g_log_all = false;
-        bool Quiet() { return !g_log_all && (StreamQuiet() || GameQuiet()); }
+        bool Quiet() { return StreamQuiet() || GameQuiet(); }
         constexpr u64 GameFlushNs = UINT64_C(60000000000);
         constinit u64 g_held_tick = 0;   /* when the oldest held line came in */
 
@@ -129,40 +147,76 @@ namespace ams::mitm::applet {
         if (g_release_mode) {
             static_cast<void>(fs::CreateDirectory("sdmc:/config"));
             static_cast<void>(fs::CreateDirectory("sdmc:/config/OmniRec"));
-            LogPath  = "sdmc:/config/OmniRec/log.txt";
-            LastPath = "sdmc:/config/OmniRec/last.txt";
         }
-        /* v0.7.13: the previous boot's log and breadcrumb are kept beside
-         * (log.prev.txt, last.prev.txt) - after a crash or a hang the console
-         * is rebooted, and the boot that went wrong is the one wanted */
-        if (g_release_mode) {
-            static_cast<void>(fs::DeleteFile("sdmc:/config/OmniRec/log.prev.txt"));
-            static_cast<void>(fs::RenameFile(LogPath, "sdmc:/config/OmniRec/log.prev.txt"));
-            static_cast<void>(fs::DeleteFile("sdmc:/config/OmniRec/last.prev.txt"));
-            static_cast<void>(fs::RenameFile(LastPath, "sdmc:/config/OmniRec/last.prev.txt"));
-        }
-        /* truncate */
-        fs::DeleteFile(LogPath);
-        fs::CreateFile(LogPath, 0);
-        {
-            fs::DirectoryEntryType t;
-            g_log_all = g_release_mode && R_SUCCEEDED(fs::GetEntryType(std::addressof(t), "sdmc:/config/OmniRec/log-all.txt"));
-        }
-        g_ready = true;
-        WriteWhole(LastPath, "LogInit\n", 8);
     }
 
-    void LogMark(const char *what) {
+    void LogSyncClock() {
+        { std::scoped_lock lk(g_lock); if(!g_ready) return; }
+        const auto now=readClock();
+        std::scoped_lock lk(g_lock);
+        if(g_ready && now.ms>=clockMs) syncClock(now);
+    }
+
+    bool LogEnable(bool enabled) {
+        std::scoped_lock lk(g_lock);
+        if(!enabled) {
+            if(g_ready) WriteHeld();
+            g_ready=false;
+            g_defer=false;
+            return true;
+        }
+        if(g_ready) return true;
+        if(!session) return false;
+        const auto now=readClock();
+        if(!now.stamp.posix) return false;
+        if(!start.posix) start=now.stamp;
+        syncClock(now);
+        if(!LogPath[0]) {
+            static_cast<void>(fs::CreateDirectory(LogDir));
+            for(unsigned i=0;i<10000;++i) {
+                char suffix[16]{};
+                if(i) std::snprintf(suffix,sizeof suffix,"_%03u",i);
+                std::snprintf(LogPath,sizeof LogPath,"%s/OmniRec_%.10s_%.2s-%.2s-%.2s%s.txt",
+                    LogDir,start.iso,start.iso+11,start.iso+14,start.iso+17,suffix);
+                const Result rc=fs::CreateFile(LogPath,0);
+                if(R_SUCCEEDED(rc)) break;
+                LogPath[0]=0;
+                if(!fs::ResultPathAlreadyExists::Includes(rc)) return false;
+            }
+            if(!LogPath[0]) return false;
+        }
+        char msg[288];
+        const int n=std::snprintf(msg,sizeof msg,
+            "OmniRec v%s  module_start=%s  logging_start=%s  posix=%llu  offset_s=%d\n",
+            OMNI_VERSION,start.iso,now.stamp.iso,(unsigned long long)now.stamp.posix,now.offset);
+        if(n>0) AppendToLog(msg,size_t(n));
+        fs::FileTimeStampRaw raw{};
+        if(R_SUCCEEDED(fs::impl::GetFileTimeStampRawForDebug(&raw,LogPath))) {
+            const int count=std::snprintf(msg,sizeof msg,
+                "SD: modified_raw=%lld local=%u delta_s=%lld\n",(long long)raw.modify,
+                unsigned(raw.is_local_time),(long long)(raw.modify-s64(now.stamp.posix)));
+            if(count>0) AppendToLog(msg,size_t(count));
+        }
+        g_ready=true;
+        return true;
+    }
+    void LogSession(bool enabled) {
         {
             std::scoped_lock lk(g_lock);
-            if (g_ready && !g_defer && !Quiet()) {
-                char b[128];
-                const int n = std::snprintf(b, sizeof(b), "%s\n", what);
-                if (n > 0) { WriteWhole(LastPath, b, static_cast<size_t>(n)); }
-            }
+            if(session) return;
+            session=true;
+            start=readClock().stamp;
+            LogPath[0]=0;
         }
-        LogLine("-> %s", what);
+        if(enabled) LogEnable(true);
     }
+    void LogEndSession() {
+        LogEnable(false);
+        std::scoped_lock lk(g_lock);
+        session=false;
+    }
+
+    void LogMark(const char *what) { LogLine("-> %s", what); }
 
     void LogLine(const char *fmt, ...) {
         std::scoped_lock lk(g_lock);
@@ -172,7 +226,9 @@ namespace ams::mitm::applet {
 
         char line[512];
         const u64 ms = armTicksToNs(armGetSystemTick()) / UINT64_C(1000000);
-        int n = std::snprintf(line, sizeof(line), "[%6llu.%03llu] ",
+        const unsigned local=(localSeconds+(ms-clockMs)/1000)%86400;
+        int n = std::snprintf(line, sizeof(line), "[%02u:%02u:%02u][%6llu.%03llu] ",
+                              local/3600,(local/60)%60,local%60,
                               static_cast<unsigned long long>(ms / 1000),
                               static_cast<unsigned long long>(ms % 1000));
 
@@ -212,7 +268,7 @@ namespace ams::mitm::applet {
 
     void LogDefer(bool on) {
         std::scoped_lock lk(g_lock);
-        if (on && g_log_all) { return; }
+        if (!g_ready) return;
         if (on) {
             if (!g_defer) { g_defer_tick = armGetSystemTick(); }
             g_defer = true;
@@ -229,7 +285,7 @@ namespace ams::mitm::applet {
 
     bool LogQuiet() { return Quiet(); }
 
-    bool LogAll() { return g_log_all; }
+
 
     void LogFlushStale() {
         std::scoped_lock lk(g_lock);
@@ -242,12 +298,9 @@ namespace ams::mitm::applet {
     }
 
 
-    /* v0.7.24: the viewer's Report a problem button ("SFTG"). config.ini, the
-     * log, the lines held in memory, the breadcrumb and the end of the last
-     * boot's log go to the viewer a piece at a time, read by the one thread
-     * that sends (a stream sends one piece a frame). Nothing is written: a
-     * stream that holds its lines keeps holding them. */
+    // Report only the current session. Archived files stay on the SD card.
     namespace {
+        char reportPath[sizeof(LogPath)]{};
         struct ReportPart { const char *title; const char *path; s64 from, len; };   /* path nullptr: the held lines */
         constexpr int MaxReportParts = 6;
         constinit ReportPart g_rp[MaxReportParts] = {};
@@ -279,27 +332,24 @@ namespace ams::mitm::applet {
 
     void ReportBegin() {
         g_rp_n = 0; g_rp_i = 0; g_rp_off = 0; g_rp_titled = false;
+        std::scoped_lock lk(g_lock);
+        if(!g_ready) return;
         const char *cfg = "sdmc:/config/OmniRec/config.ini";
         const s64 c = SizeOf(cfg);
         ReportAdd("config.ini", cfg, 0, c < 0 ? -1 : std::min<s64>(c, 8 * 1024));
         /* the start says what this boot found, the end what just happened */
-        const s64 l = SizeOf(LogPath);
+        std::memcpy(reportPath,LogPath,sizeof reportPath);
+        const s64 l = SizeOf(reportPath);
         constexpr s64 Head = 24 * 1024, Tail = 128 * 1024;
         if (l > Head + Tail) {
             std::snprintf(g_rp_title[0], sizeof(g_rp_title[0]), "log (the first %lld bytes of %lld)", static_cast<long long>(Head), static_cast<long long>(l));
             std::snprintf(g_rp_title[1], sizeof(g_rp_title[1]), "log (the last %lld bytes)", static_cast<long long>(Tail));
-            ReportAdd(g_rp_title[0], LogPath, 0, Head);
-            ReportAdd(g_rp_title[1], LogPath, l - Tail, Tail);
+            ReportAdd(g_rp_title[0], reportPath, 0, Head);
+            ReportAdd(g_rp_title[1], reportPath, l - Tail, Tail);
         } else {
-            ReportAdd("log", LogPath, 0, l);
+            ReportAdd("log", reportPath, 0, l);
         }
         ReportAdd("lines held in memory (not on the SD card yet)", nullptr, 0, 0);
-        ReportAdd("last.txt (the step in flight)", LastPath, 0, std::min<s64>(SizeOf(LastPath), 4 * 1024));
-        if (g_release_mode) {
-            const char *prev = "sdmc:/config/OmniRec/log.prev.txt";
-            const s64 p = SizeOf(prev);
-            ReportAdd("log.prev.txt (the end of the last boot's log)", prev, p > 48 * 1024 ? p - 48 * 1024 : 0, std::min<s64>(p, 48 * 1024));
-        }
     }
 
     size_t ReportNext(u8 *out, size_t cap, bool *last) {

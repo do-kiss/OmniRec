@@ -66,7 +66,7 @@ bool DonorIdle(){return idle;}
 #define LogLine(...) ((void)0)
 void LogWriteHeldNow(){}
 std::mutex mutex;
-bool active=false, pending=false,background=false;
+bool active=false, pending=false,background=false,dotLive=false;
 std::atomic<unsigned> menuCommand{},g_tx_net{};
 '''+body+r'''
 struct Interface {static bool ShouldMitm(const sm::MitmProcessInfo&){return true;}};
@@ -116,7 +116,9 @@ void test(){
     idle=false;step();idle=true;
     g_tx_net=1;step();g_tx_net=0;
     assert(!drain::committed && !sm::mitm::tries[2]);
-    step();
+    pmB=0; drain::reconnectable=true;
+    dotLive=true;step();assert(!drain::committed);
+    dotLive=false;step();
     assert(drain::committed && !svc::exited && !sm::unreg);
     step(3100);
     assert(svc::exited && sm::unreg==2);

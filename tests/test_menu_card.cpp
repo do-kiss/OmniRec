@@ -1,6 +1,23 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
+// Check that no frame stays allocated between draws, including dismissal.
+static unsigned framesAllocated=0;
+static bool failAllocation=false;
+void *operator new[](size_t n,const std::nothrow_t&) noexcept {
+    if(failAllocation) return nullptr;
+    assert(n<=152*1024 && !framesAllocated);
+    ++framesAllocated;
+    return std::malloc(n);
+}
+void operator delete[](void* p) noexcept {
+    assert(framesAllocated==1);
+    --framesAllocated;
+    std::free(p);
+}
+void operator delete[](void* p,size_t) noexcept { ::operator delete[](p); }
 namespace tsl {
 struct Color {
     unsigned a;
@@ -41,6 +58,10 @@ int main() {
         }
         puts("Six white-dot destinations, waiting and live capsule alignment OK");
     }
+    failAllocation=true;
+    menuCard::draw(&r,210,102,5,72,560,0,20);
+    assert(!r.pixels && !framesAllocated);
+    failAllocation=false;
     for(unsigned n=1;n<=5;n++){
         r.pixels=0;
         menuCard::draw(&r,210,102,10+n,(5<<16)|n*1000,0,0,20);
@@ -57,12 +78,28 @@ int main() {
     r.pixels=0;
     menuCard::draw(&r,210,102,6,3601,1400,550,100);
     assert(!r.pixels);
+    for(unsigned lang=0;lang<14;lang++) {
+        menuCard::hudLanguage=lang;
+        for(unsigned t=0;t<=1250;t+=25) {
+            r.pixels=0;
+            menuCard::draw(&r,210,102,10,(t/5<<13)|(5<<10)|200,0,0,20);
+            if(t<1100) assert(r.pixels>0);
+            if(t==1250) assert(!r.pixels);
+        }
+    }
+    r.pixels=0;
+    menuCard::draw(&r,210,102,10,(120<<13)|(3<<10)|100,0,0,100);
+    assert(!r.pixels);
     r.minY=40;
+    for(unsigned t=0;t<=1250;t+=10)
+        menuCard::draw(&r,210,102,10,(t/5<<13)|(3<<10)|200,0,0,20,true);
     for(unsigned n=1;n<=5;n++)
         menuCard::draw(&r,210,102,10+n,(5<<16)|n*1000,0,0,20,true);
     for(unsigned state=5;state<=8;state++)
         for(int ms=0;ms<=2650;ms+=25)
             menuCard::draw(&r,210,102,state,3601,ms,ms>=850?ms-850:0,20,true);
+    assert(!framesAllocated);
+    puts("Frame scratch released and allocation failure handled OK");
     puts("Top 40 px reserved for status during countdown and saving OK");
     puts("Inline countdown, spinner, success, failure, no frames, fade and transparency OK");
 }

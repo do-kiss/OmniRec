@@ -8,8 +8,11 @@ py=${PYTHON:-python3}
 c++ -O2 -std=c++20 -I../stratosphere/sys-omnirec/source -I../overlay/source test_features.cpp -o test_features
 ./test_features
 "$py" storage.py
+"$py" runtime_log.py
 "$py" background.py
 "$py" capture_button.py
+"$py" mapping_probe.py
+"$py" resident.py
 "$py" bar_labels.py
 if [ -f ../stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp ]; then
     "$py" hot_update.py
@@ -17,6 +20,7 @@ fi
 "$py" offline_delete.py
 "$py" drain.py
 "$py" controller.py
+"$py" menu_plane.py
 card=$(mktemp -d)
 trap 'rm -f "$card/test_menu_card" "$card/test_hud"; rmdir "$card"' EXIT
 c++ -O2 -std=c++20 test_menu_card.cpp -o "$card/test_menu_card"

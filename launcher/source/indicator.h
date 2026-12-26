@@ -80,22 +80,22 @@ static void glyphAt(HudPixel *buf,int x,int y,const uint32_t *span,unsigned colo
         }
     }
 }
-static void clockText(HudPixel *buf,unsigned data,int large) {
+static void clockText(HudPixel *buf,unsigned data) {
     unsigned sec=data%60,min=data/60%60,hr=data/3600%100;
     unsigned digits[]={hr/10,hr%10,10,min/10,min%10,10,sec/10,sec%10};
-    int hours=large || data>=3600;
-    int stride=large?25:hours?20:25;
-    int colon=large?12:hours?9:10;
-    int pos=large?HudWidth/2-87:HudWidth-BannerWidth+(hours?143:157);
-    int center=large?174:37+bannerY();
+    int hours=data>=3600;
+    int stride=hours?20:25;
+    int colon=hours?9:10;
+    int pos=HudWidth-BannerWidth+(hours?143:157);
+    int center=37+bannerY();
     for(int i=hours?0:3;i<8;i++) {
         if(digits[i]==10) {
             int r=2;
             for(int s=-1;s<=1;s+=2) rounded(buf,pos+colon/2-r,center+s*(7)-r,2*r,2*r,r,0xffff);
             pos+=colon;
         } else {
-            int w=large?20:hours?18:20;
-            const uint32_t *span=(large?timeMask:hours?compactMask:digitMask)[digits[i]];
+            int w=hours?18:20;
+            const uint32_t *span=(hours?compactMask:digitMask)[digits[i]];
             glyphAt(buf,pos+(stride-w)/2,center-w*3/4,span,0xfff);
             pos+=stride;
         }
@@ -135,14 +135,56 @@ static void pip(HudPixel *buf,float cx,float cy,float radius,float gap,float ban
         }
 }
 static float ease(float t);
+static const unsigned char *localizedLabel(unsigned index) {
+    const unsigned lang=hudLanguage<sizeof(hudLabels)/sizeof(*hudLabels)?hudLanguage:0;
+    return hudLabels[lang][index];
+}
+static void drawLabel(HudPixel *buf,const unsigned char *run,int cy,int labelShift,unsigned ink,float opacity) {
+    const int labelWidth=*run++,labelHeight=*run++;
+    for(int y=0;y<labelHeight;++y) {
+        for(int x=0;x<labelWidth;) {
+            const unsigned value=*run++;
+            const int length=(value>>4)+1;
+            if(value&15) for(int j=0;j<length;++j) {
+                HudPixel *pixel=&buf[pixelIndex(152+labelShift-labelWidth/2+x+j,cy-labelHeight/2+y)];
+                *pixel=mixPixel(*pixel,ink,opacity*(value&15)/15.f);
+            }
+            x+=length;
+        }
+    }
+}
+static void elapsedText(HudPixel *buf,unsigned seconds,int cy,float opacity) {
+    unsigned hr=seconds/3600%100,min=seconds/60%60,sec=seconds%60;
+    unsigned digits[]={hr/10,hr%10,10,min/10,min%10,10,sec/10,sec%10};
+    int x=152-98;
+    for(int i=0;i<8;i++) {
+        if(digits[i]==10) {
+            for(int sign=-1;sign<=1;sign+=2)
+                rounded(buf,x+4,cy+sign*8-3,6,6,3,mixPixel(0xf211,0xffff,opacity));
+            x+=14;
+        } else {
+            drawLabel(buf,elapsedMask[digits[i]],cy,x+14-152,0xffff,opacity);
+            x+=28;
+        }
+    }
+}
+#ifdef OMNI_MENU_CARD
+enum { SaveHalfHeight=100 };
+#else
+enum { SaveHalfHeight=105 };
+#endif
+enum { SaveHalfWidth=134 };
 static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int reveal,int inset) {
     const int ok=state==6;
     const float grow=ease(age/335.f);
     const float rise=ease((age-70)/290.f);
     // The returned disc expands in place. The white rim becomes a spinner.
-    int w=32+(int)(88*grow+.5f),h=32+(int)((59-inset)*grow+.5f);
-    rounded(buf,152-w,128-h,2*w,2*h,32-(int)(13*grow),0xe211);
-    float cy=128-41*rise,rad=22+6*grow;
+    const int compact=inset!=0;
+    const int half=compact?80:SaveHalfHeight;
+    const int w=32+(int)((SaveHalfWidth-32)*grow+.5f),h=32+(int)((half-32)*grow+.5f);
+    rounded(buf,152-w,128-h,2*w,2*h,32-(int)(10*grow),mixPixel(0xe211,0xf211,grow));
+    const int center=compact?86:78;
+    const float cy=128+(center-128)*rise,rad=22+(compact?2:9)*grow;
     const float dissolve=ease(age/205.f);
     if(dissolve<1) pip(buf,152,cy,15*(1-dissolve),0,0,0xf33f);
     const unsigned accent=state==5?mixPixel(0xffff,0xffdb,grow):ok?0xfad6:0xf33f;
@@ -150,10 +192,12 @@ static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int r
     float gap=1.885f*grow*(state==5?1:1-ease(reveal/180.f));
     float dx=cosf(phase),dy=sinf(phase);
     float cutoff=cosf(gap*.5f);
-    float width=2+.5f*grow;
-    for(int j=(int)(cy-rad-6);j<=cy+rad+6;j++) for(int i=117;i<187;i++) {
+    float width=2+grow;
+    for(int j=(int)(cy-rad-6);j<=cy+rad+6;j++) for(int i=116;i<188;i++) {
         float x=i+.5f-152,y=j+.5f-cy;
-        float dist=sqrtf(x*x+y*y),cov=width+.5f-fabsf(dist-rad);
+        float dist=sqrtf(x*x+y*y);
+        if(fabsf(dist-rad)>width+.71f) continue;
+        float cov=coverage(x,y,rad+width)-coverage(x,y,rad-width);
         if(cov<=0) continue;
         float edge=dist*cutoff-(x*dx+y*dy);
         unsigned c=gap>.01f?mixPixel(0xd655,accent,edge/(sinf(gap*.5f)+.01f)+.5f):accent;
@@ -161,40 +205,21 @@ static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int r
         *p=mixPixel(*p,c,cov);
     }
     if(ok && reveal>110) {
-        stroke(buf,139,87,9,9,smooth(reveal-110,120),accent);
-        if(reveal>230) stroke(buf,148,96,18,-20,smooth(reveal-230,180),accent);
+        stroke(buf,138,center,10,10,smooth(reveal-110,120),accent);
+        if(reveal>230) stroke(buf,148,center+10,19,-21,smooth(reveal-230,180),accent);
     } else if(state>=7) {
-        stroke(buf,143,78,18,18,smooth(reveal,200),accent);
-        stroke(buf,161,78,-18,18,smooth(reveal,200),accent);
+        stroke(buf,143,center-9,18,18,smooth(reveal,200),accent);
+        stroke(buf,161,center-9,-18,18,smooth(reveal,200),accent);
     }
     if(age<250) return;
-    const unsigned lang=hudLanguage<sizeof(hudLabels)/sizeof(*hudLabels)?hudLanguage:0;
-    const unsigned char *run=hudLabels[lang][state-5];
-    const int labelWidth=*run++,labelHeight=*run++;
     const unsigned ink=state<=6?0xffff:accent;
     const int labelShift=state>=7 && reveal<360?(int)(7.f*(1-reveal/360.f)*sinf(reveal*.07f)):0;
-    for(int y=0;y<labelHeight;++y) {
-        for(int x=0;x<labelWidth;) {
-            const unsigned value=*run++;
-            const int length=(value>>4)+1;
-            if(value&15) for(int j=0;j<length;++j) {
-                HudPixel *pixel=&buf[pixelIndex(152+labelShift-labelWidth/2+x+j,132-labelHeight/2+y)];
-                *pixel=mixPixel(*pixel,ink,(value&15)/15.f);
-            }
-            x+=length;
-        }
-    }
-    clockText(buf,seconds,1);
-    if(age<440) {
-        float a=ease((age-250)/190.f);
-        for(int j=118;j<190;j++) for(int i=46;i<258;i++) {
-            HudPixel *p=&buf[pixelIndex(i,j)];
-            *p=mixPixel(0xe211,*p,a);
-        }
-    }
+    const float opacity=ease((age-250)/190.f);
+    drawLabel(buf,localizedLabel(state-5),compact?134:140,labelShift,ink,opacity);
+    elapsedText(buf,seconds,compact?177:187,opacity);
     if(state!=5 && reveal>1530) {
         int fade=smooth(1800-reveal,270);
-        for(int j=37;j<219;j++) for(int i=32;i<272;i++) {
+        for(int j=128-half;j<128+half;j++) for(int i=152-w;i<152+w;i++) {
             HudPixel *p=&buf[pixelIndex(i,j)];
             *p=(*p&4095)|(((*p>>12)*fade/256)<<12);
         }
@@ -301,7 +326,7 @@ static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int wait
     if(waiting || flight<=ExpandStart+205) return;
     const int x=HudWidth-BannerWidth;
     glyphAt(buf,x+66,bannerY()+22,recMask[0],0x66f);
-    clockText(buf,data,0);
+    clockText(buf,data);
     if(flight<FlightEnd) {
         int a=smooth(flight-ExpandStart-205,ExpandMs-205);
         for(int j=bannerY()+20;j<bannerY()+55;j++) for(int i=x+55;i<HudWidth-10;i++) {
@@ -315,26 +340,60 @@ static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int wait
         }
     }
 }
+static void countDigit(HudPixel *buf,unsigned n,float opacity) {
+    if(opacity<=0 || n>=5) return;
+    glyphAt(buf,116+countOffset[n][0],76,countMask[n],0xfff);
+    if(opacity>=1) return;
+    for(int y=76;y<181;y++) for(int x=100;x<204;x++) {
+        HudPixel *p=&buf[pixelIndex(x,y)];
+        if(*p!=0xd211) *p=mixPixel(0xd211,*p,opacity);
+    }
+}
+static void cancelCard(HudPixel *buf,unsigned data,int inset) {
+    const int ms=(data>>13)*5;
+    if(ms>=1250) return;
+    const unsigned left=(data&1023)*5,total=(data>>10)&7;
+    const float progress=total?left/(1000.f*total):1.f;
+    const float rewind=ease(ms/310.f),shape=ease((ms-285)/275.f);
+    const unsigned char *label=localizedLabel(4);
+    const float radius=CountRadius-inset;
+    const float half=fminf(120.f,label[0]*.5f+24.f);
+    const float length=2*(half-42)*shape;
+    const float r=radius+(42-radius)*shape;
+    pill(buf,152-length*.5f,128,r,length,0xd211);
+    if(ms<180 && left)
+        countDigit(buf,(left-1)/1000,(1-ease(ms/180.f))*ease(left/125.f));
+    if(ms<440) {
+        const float shrink=ease((ms-285)/155.f);
+        arc(buf,152,128,r,progress+(1-progress)*rewind);
+        if(shrink>0) {
+            const int span=(int)r;
+            for(int y=128-span;y<128+span;y++) for(int x=152-span;x<152+span;x++) {
+                const float dx=x+.5f-152,dy=y+.5f-128;
+                if(dx*dx+dy*dy>(r-4)*(r-4)) continue;
+                HudPixel *pixel=&buf[pixelIndex(x,y)];
+                *pixel=mixPixel(*pixel,0xd211,shrink);
+            }
+        }
+    }
+    const float text=ease((ms-395)/185.f);
+    if(text>0) drawLabel(buf,label,128+(int)(5*(1-text)),0,0xffff,text);
+    if(ms>1010) {
+        const float fade=1-ease((ms-1010)/240.f);
+        for(int y=86;y<170;y++) for(int x=32;x<272;x++) {
+            HudPixel *pixel=&buf[pixelIndex(x,y)];
+            *pixel=(*pixel&4095)|((unsigned)((*pixel>>12)*fade+.5f)<<12);
+        }
+    }
+}
 static void drawInsetScene(HudPixel *buf,unsigned state,unsigned data,int age,int reveal,int inset) {
-    if(state>=11 && state<=15) {
-        int n=state-11;
+    if(state==10) cancelCard(buf,data,inset);
+    else if(state>=11 && state<=15) {
         unsigned left=data&65535,total=data>>16;
         float amount=total?left/(1000.f*total):1;
         pill(buf,152,128,CountRadius-inset,0,0xd211);
+        countDigit(buf,state-11,ease(left/125.f));
         arc(buf,152,128,CountRadius-inset,amount);
-        glyphAt(buf,116+countOffset[n][0],76,countMask[n],0xfff);
-        if(left<125) {
-            int a=smooth(left,125);
-            for(int y=76;y<181;y++) for(int x=100;x<204;x++) {
-                HudPixel *p=&buf[pixelIndex(x,y)];
-                unsigned c=*p;
-                if(c==0xd211) continue;
-                unsigned m=0;
-                for(int b=0;b<16;b+=4)
-                    m|=((((c>>b)&15)*a+((0xd211>>b)&15)*(256-a))>>8)<<b;
-                *p=m;
-            }
-        }
     } else if(state==ReturnScene) capsule(buf,data,FlightEnd-age,FlightEnd,0);
     else if(state==1) capsule(buf,data,age,reveal,0);
     else if(state==4) capsule(buf,0,age,reveal,1);
@@ -347,7 +406,7 @@ static void drawScene(HudPixel *buf,unsigned state,unsigned data,int age,int rev
 #ifndef OMNI_MENU_CARD
 // Apply the setting to the final image exactly once, including the
 // countdown, both flights and every frame of the save or error animation.
-static void renderHud(HudPixel *buf,unsigned styled,unsigned data,int age,int reveal) {
+static inline void renderHud(HudPixel *buf,unsigned styled,unsigned data,int age,int reveal) {
     unsigned state=styled&15,percent=(styled>>4)&127;
     memset(buf,0,HudWidth*HudHeight*sizeof(*buf));
     if(percent>=100) return;

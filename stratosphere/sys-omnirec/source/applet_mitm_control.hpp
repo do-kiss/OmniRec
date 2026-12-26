@@ -3,7 +3,7 @@
  * M97: "omrec", the control service the OmniRec overlay talks to.
  *
  *   0  GetStatus() -> StreamStatus (48 bytes; version 1 was the first 32)
- *   1  SetEnabled(u8 on)   - persisted: sdmc:/config/OmniRec/stream-off
+ *   1  SetEnabled(u8 on)   - session only
  *   2  ReloadConfig()      - M98: re-read config.ini (release installs); a
  *                            running stream restarts once with the new settings
  *                            (v0.1.1b: and excluded.txt, on any install)
@@ -54,8 +54,6 @@ namespace ams::mitm::applet {
 
     static constexpr u32 kReserved3NeedHeadroom = 64u;
 
-    /* read the persisted switch; called once at boot, before live mode can start */
-    void LoadStreamEnabled();
     /* M98: implemented in applet_mitm_main.cpp, next to the config reader */
     void ReloadReleaseConfig();
     void StartControlService();
@@ -67,7 +65,7 @@ namespace ams::mitm::applet {
     bool IsExcluded(u64 program_id);
 
     /* Ask SwitchU (GetStatus NeedHeadroom) to free applet headroom; wait up to
-     * timeout_ms for AckHeadroom or the ready file. Does not launch the donor -
+     * timeout_ms for AckHeadroom. Does not launch the donor -
      * caller decides. Clear with HeadroomClear if not remounting. */
     void HeadroomAskAndWait(u32 need_mb, u32 timeout_ms);
     void HeadroomClear();
@@ -88,6 +86,10 @@ namespace ams::mitm::applet {
     AMS_SF_METHOD_INFO(C, H, 11, Result, DonateFailed, (u32 rc), (rc)) \
     AMS_SF_METHOD_INFO(C, H, 12, Result, Donate2, (u64 size, u64 nv_size, sf::CopyHandle &&tmem, sf::CopyHandle &&nv_tmem), (size, nv_size, std::move(tmem), std::move(nv_tmem))) \
     AMS_SF_METHOD_INFO(C, H, 13, Result, GetDonorCap, (sf::Out<u32> out_mb), (out_mb)) \
+    AMS_SF_METHOD_INFO(C, H, 36, Result, MenuPixels, (u32 right, const sf::InBuffer &pixels), (right,pixels)) \
+    AMS_SF_METHOD_INFO(C, H, 35, Result, AttachController, (sf::Out<u32> out, u32 abi), (out,abi)) \
+    AMS_SF_METHOD_INFO(C, H, 34, Result, CaptureMapping, (sf::Out<u32> out, u64 pad), (out,pad)) \
+    AMS_SF_METHOD_INFO(C, H, 33, Result, ProbeCounts, (u64 ready, u64 status, u64 opens, u64 per, u64 any, u64 lastPer, u64 lastAny, u64 result, u64 boot), (ready,status,opens,per,any,lastPer,lastAny,result,boot)) \
     AMS_SF_METHOD_INFO(C, H, 32, Result, OpeningMenu, (u32 opening), (opening)) \
     AMS_SF_METHOD_INFO(C, H, 31, Result, MenuPacket, (sf::Out<u32> out), (out)) \
     AMS_SF_METHOD_INFO(C, H, 30, Result, ConnectOverlay, (sf::Out<u64> out, u64 combos), (out, combos)) \
