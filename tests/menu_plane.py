@@ -16,6 +16,9 @@ code=r'''
 #include <cstdio>
 #include "features.hpp"
 #include "capture_debug.hpp"
+#include "applet_mitm_teslageo.hpp"
+namespace teslageo=ams::mitm::applet::teslageo;
+using s32=int32_t;
 template<class F> struct Exit { F f; ~Exit(){ f(); } };
 struct Guard { template<class F> auto operator+(F f) { return Exit<F>{f}; } };
 #define GUARD_NAME1(x) end_##x
@@ -32,26 +35,29 @@ bool wantsMenuFrame(){return enabled && recordsLayer(VideoLayer::Menu);}
 u32 videoBadge(){return recordsLayer(VideoLayer::Badge)?key:0;}
 }
 namespace os {using SdkMutex=std::mutex;}
-std::atomic<u32> g_tesla_txns{};
+std::atomic<u32> g_tesla_txns{}, g_tesla_presents{};
 u64 now=1000000000;
 u64 armGetSystemTick(){return now;}
 u64 armTicksToNs(u64 t){return t;}
 void armDCacheFlush(void*,size_t){}
 void LogLine(const char*,...){}
-''' + section('    struct OverlayPlane','    /* the overlays showing',(src/'applet_mitm_overlay.hpp').read_text()) + section('constinit std::atomic<bool> g_calibrated','alignas(os::ThreadStackAlignment)') + section('constinit u16 g_src_off','        bool FileThere') + section('u32 Fnv(', '        bool IsAllZero') + section('void ConvertTeslaCols','        /* counters for') + section('constinit u32 g_bar_copies','constinit u64 g_work_ns') + section('constinit u32 g_tesla_gen_seen','        void StepTesla') + section('void StepBadge()', '        void OverlayThread') + section('void CloseMenuPlane','    void OverlaySetCalibrated') + section('u32 OverlayPlanes','    void OvlNoteTeslaTransaction') + '''
+''' + section('    struct OverlayPlane','    /* the overlays showing',(src/'applet_mitm_overlay.hpp').read_text()) + section('constinit std::atomic<bool> g_calibrated','alignas(os::ThreadStackAlignment)') + section('constinit u16 g_src_off','        bool FileThere') + section('u32 Fnv(', '        /* an attached overlay process') + section('void ConvertTeslaCols','        /* counters for') + section('constinit u32 g_bar_copies','constinit u64 g_work_ns') + section('constinit u32 g_tesla_gen_seen','        void StepTesla') + section('void StepBadge()', '        void OverlayThread') + section('void CloseMenuPlane','    void OverlaySetCalibrated') + section('u32 OverlayPlanes','    void OvlNoteTeslaTransaction') + '''
 alignas(4096) u8 area[AreaNeeded],cache[CachedNeeded],input[TeslaSrcBuf];
 namespace svc {constexpr int InvalidHandle=0;}
-struct Proc {int h; u64 pid;} g_od{},g_tesla{};
+struct Proc {int h; u64 pid,base;} g_od{},g_tesla{};
 constexpr u64 TeslaProgramId=1;
 u64 process=3;
 alignas(4096) u8 slots[TeslaRegion];
 bool torn=false,fail=false;
 bool Acquire(Proc &p,u64){
-    assert(!g_od.h && !p.h);
+    assert(!g_od.h); if(p.h)return true;
     p.h=1;p.pid=process;omnirec::captureDebug.acquired(true);return true;
 }
 void ReleaseSample(Proc &p){if(p.h){p.h=0;omnirec::captureDebug.released();}}
-u64 FindRegion(int,u64){return 1;}
+u64 FindRegion(int,u64,const char* = nullptr){return 1;}
+void Pump(Proc&){}
+int FindTeslaEntry(int,u64 *out){*out=1;return 0;}
+s32 ParseParcelSlot(const u8 *in,size_t n){return n ? *in : -1;}
 bool DbgRead(int h,u8 *dst,u64 src,size_t n){
     assert(h && src && src-1+n<=sizeof slots);
     if(fail)return false;
@@ -60,9 +66,7 @@ bool DbgRead(int h,u8 *dst,u64 src,size_t n){
     return true;
 }
 ''' + section('void StepTeslaStartup(','        void StepTesla(bool enabled)') + '''
-''' + section('void StepTesla(bool enabled)', '            static u64 sampled_tick = 0;') + '''
-    // The regular queueBuffer handler starts here.
-}
+''' + section('void StepTesla(bool enabled)', '        // Only update the timer') + section('void OvlNoteTeslaTransaction(', '\n\n}') + '''
 namespace omnirec {
     enum class Session { Cold, Suppressed, Tracked };
     std::atomic<Session> session{Session::Tracked};
@@ -128,7 +132,7 @@ int main(){
         layers=bits;
         StepBadge();
         const auto other=unsigned(recordsLayer(VideoLayer::Volume))+recordsLayer(VideoLayer::Badge);
-        g_tesla_present_tick=now;g_tesla_pub=2;
+        g_tesla_present_tick=now;g_tesla_until_ns=now+TeslaBridgeNs;g_tesla_pub=2;
         assert(OverlayPlanes(p,3)==other+recordsLayer(VideoLayer::Overlays));
         g_menu_tick=now;g_tesla_pub=2|MenuPlane;
         assert(OverlayPlanes(p,3)==other+recordsLayer(VideoLayer::Menu));
@@ -141,7 +145,7 @@ int main(){
     layers=DefaultLayers;
     g_badge_pub=g_bar_pub=g_tesla_pub=0;
     omnirec::captureDebug.acquired();
-    g_tesla_present_tick=0;
+    g_tesla_present_tick=0;g_tesla_until_ns=0;
     g_tesla_txns=812;
     pollWake(true);
     assert(g_startup.until>now);
@@ -167,6 +171,7 @@ int main(){
     sample(0xf7,0xf7,true);
     sample(0xf7,0xf7,false);
     g_tesla_present_tick=now;
+    slots[1]=0;
     StepTesla(true);
     assert(!g_startup.until && !OverlayPlanes(p,3));
     pollWake(false);
@@ -199,6 +204,50 @@ int main(){
     layers=0;
     pollWake(true);
     assert(!g_startup.until);
+    layers=DefaultLayers;
+    const u8 slot=0;
+    auto submit=[&](u32 code){OvlNoteTeslaTransaction(code,&slot,1);};
+    auto waitMs=[&](unsigned ms){
+        const auto count=captureDebug.samples.load();
+        for (unsigned i=0;i<ms;i++) {
+            now+=1000000;
+            if (!(i%10)) StepTesla(true);
+            assert(OverlayPlanes(p,3)==1);
+            if(i>=300) assert(!g_tesla.h && captureDebug.live==1);
+        }
+        assert(captureDebug.samples==count);
+    };
+    submit(10); submit(14); slots[1]=0xf0;
+    submit(7); StepTesla(true);
+    // Same VI session transitions from fast menu to Full at ~2 Hz.
+    for(unsigned i=0;i<10;++i){now+=16666667; submit(7); StepTesla(true);}
+    for(unsigned ms:{529,527,519,515,517,523,538,532,537,535,531,610}) {
+        waitMs(ms);
+        submit(7); StepTesla(true);
+        assert(g_tesla_display_ns>TeslaBridgeNs);
+        assert(!g_tesla.h && captureDebug.live==1);
+    }
+    waitMs(500);
+    // Transparent RGB and padding outside the 720 visible rows must not linger.
+    slots[1]=0x0f;slots[TeslaSrcBuf-1]=0xff;
+    submit(7);StepTesla(true);
+    assert(!OverlayPlanes(p,3) && !g_tesla.h);
+    for(unsigned code:{11,10,14}){
+        now+=500000000; slots[1]=0xe0; submit(7); StepTesla(true);
+        assert(OverlayPlanes(p,3)==1);
+        submit(code); assert(!OverlayPlanes(p,3));
+        submit(7); assert(!OverlayPlanes(p,3)); // no revival on slot reuse
+        StepTesla(true); assert(OverlayPlanes(p,3)==1);
+    }
+    waitMs(540);submit(7);StepTesla(true);
+    waitMs(700);submit(7);StepTesla(true);
+    assert(g_tesla_display_ns==925000000);
+    waitMs(924);
+    now+=1000000; assert(!OverlayPlanes(p,3));
+    submit(11);StepTesla(true);
+    assert(!g_tesla.h && captureDebug.live==1);
+    assert(TeslaDisplayNs(1050000000)==TeslaLimitNs);
+    puts("Full mode: 2 Hz replay, unchanged frames, clear, disconnect, reconnect, new buffers and expiry OK");
     assert(omnirec::captureDebug.peak==2);
     puts("Tesla: repeat recording, old transactions, PID and buffers, late key, 11s activity, close and disabled OK");
     omnirec::captureDebug.released();

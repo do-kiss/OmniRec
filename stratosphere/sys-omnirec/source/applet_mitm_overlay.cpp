@@ -159,7 +159,18 @@ namespace ams::mitm::applet {
         constinit std::atomic<u32> g_fs_pub{0};
         constinit std::atomic<bool> g_fs_active{false};
         constexpr u64 BarHoldNs   = UINT64_C(2500000000);        /* shown this long after its last change */
-        constexpr u64 TeslaHoldNs = UINT64_C(300000000);         /* shown while it presented this recently */
+        constexpr u64 TeslaHoldNs = UINT64_C(300000000); // read window / direct menu heartbeat
+        // A fast menu can switch to a 2 Hz panel without reconnecting.
+        // Bridge its first interval, then allow jitter up to a bounded deadline.
+        constexpr u64 TeslaBridgeNs = UINT64_C(650000000);
+        constexpr u64 TeslaLimitNs = UINT64_C(1250000000);
+        constexpr u64 TeslaDisplayNs(u64 gap) {
+            if (gap > TeslaLimitNs) return TeslaBridgeNs; // unrelated wake
+            const u64 padded = gap + gap / 4 + UINT64_C(50000000);
+            return padded < TeslaBridgeNs ? TeslaBridgeNs : padded > TeslaLimitNs ? TeslaLimitNs : padded;
+        }
+        constinit std::atomic<u64> g_tesla_display_ns{TeslaBridgeNs}, g_tesla_until_ns{0};
+        constinit std::atomic<u32> g_tesla_published_gen{0};
 
         alignas(os::ThreadStackAlignment) constinit u8 g_ovl_stack[8_KB];
         constinit os::ThreadType g_ovl_thread;
@@ -642,8 +653,28 @@ namespace ams::mitm::applet {
         // Only queueBuffer is evidence that the currently visible layer
         // is tracked. A connection or a transaction from an earlier recording
         // must not disable fallback for the lifetime of the sysmodule.
+        bool TeslaCachedFrameLive() {
+            return NowNs() < g_tesla_until_ns.load(std::memory_order_acquire) &&
+                   g_tesla_published_gen.load() == g_tesla_buffers_gen.load();
+        }
+
         bool TeslaPresentRecent() {
-            return AgoNs(g_tesla_present_tick.load()) < TeslaHoldNs;
+            return AgoNs(g_tesla_present_tick.load()) < TeslaHoldNs || TeslaCachedFrameLive();
+        }
+
+        // RGBA4444, 32 x 128 block-linear columns. Ignore RGB under zero
+        // alpha and the padding below row 719 of a portrait menu.
+        bool TeslaVisiblePixels(const u8 *src, bool wide, u32 cols) {
+            const u32 blocks = wide ? cols : 6 * 14;
+            for (u32 b=0; b<blocks; ++b) {
+                const size_t bytes = !wide && b>=5*14 ? 10*512 : BlockBytes;
+                for (size_t j=0; j<bytes; j+=4) {
+                    u32 pair;
+                    std::memcpy(&pair, src+b*BlockBytes+j, sizeof(pair));
+                    if (pair & 0xf000f000u) return true;
+                }
+            }
+            return false;
         }
 
         void RequestTeslaProbe(bool recording, bool start, u64 now) {
@@ -776,18 +807,24 @@ namespace ams::mitm::applet {
                 g_tesla_pub = 0;
                 g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
             }
-            static u64 sampled_tick = 0;
-            const u64 present = g_tesla_present_tick.load(std::memory_order_relaxed);
+            static u64 sampled_tick = 0, cleared_tick = 0;
+            const u32 gen = g_tesla_buffers_gen.load();
+            const u64 present = g_tesla_present_tick.load(std::memory_order_acquire);
             const u64 age = AgoNs(present);
-            if (!enabled || age > TeslaHoldNs || g_qs_active || g_fs_active) {
+            if (enabled && !g_qs_active && !g_fs_active && age >= TeslaHoldNs && TeslaCachedFrameLive()) {
+                // Display only the converted pixels. Do not poll or retain a
+                // debug handle in between submissions from a slow producer.
+                ReleaseSample(g_tesla);
+                return;
+            }
+            if (!enabled || age >= TeslaHoldNs || present == cleared_tick || g_qs_active || g_fs_active) {
                 ReleaseSample(g_tesla);
                 g_tesla_pub.store(0, std::memory_order_relaxed);
                 g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
                 return;
             }
             const u64 now = NowNs();
-            if (now < g_tesla_next_ns) { return; }
-            const u32 gen = g_tesla_buffers_gen.load(std::memory_order_relaxed);
+            if (now < g_tesla_next_ns && gen == g_tesla_gen_seen) { return; }
             if (!::omnirec::needsTeslaRead(present, sampled_tick, (g_tesla_pub.load() & 2u) != 0,
                                            gen != g_tesla_gen_seen, g_tesla_empty != 0)) {
                 ReleaseSample(g_tesla);
@@ -881,6 +918,25 @@ namespace ams::mitm::applet {
                 }
             }
             Pump(g_tesla);
+            if (gen != g_tesla_buffers_gen.load()) { ReleaseSample(g_tesla); return; }
+            if (!TeslaVisiblePixels(in, wide, geo.cols)) {
+                // A clear is authoritative, even if the next submission is
+                // seconds away. Do not keep sampling the same transparent slot.
+                cleared_tick = present;
+                g_tesla_until_ns = 0;
+                g_tesla_pub = 0;
+                ReleaseSample(g_tesla);
+                if (++g_tesla_empty >= 20) {
+                    const int nxt = teslageo::FindNext(teslageo::RegionOf(geo), g_tesla_geo);
+                    if (nxt >= 0) {
+                        g_tesla_geo = nxt;
+                        g_tesla_empty = 0;
+                        g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
+                    }
+                }
+                return;
+            }
+            g_tesla_empty = 0;
             const bool mode_changed = wide != g_tesla_was_wide;
             if (mode_changed) {
                 g_tesla_was_wide = wide;
@@ -899,23 +955,13 @@ namespace ams::mitm::applet {
                 rh[c] = Fnv(src, static_cast<size_t>(nc) * BlockBytes);
                 h = (h ^ rh[c]) * 16777619u;
             }
-            /* wrong stride on a region-size collision reads padding: all zero
-             * while Tesla presents. After ~2 s try the alternate geometry with
-             * the same region size (1280x720 <-> 1920x480 Micro). */
-            if (IsAllZero(in, wide ? band_bytes : TeslaSrcBuf)) {
-                if (++g_tesla_empty >= 20) {
-                    const int nxt = teslageo::FindNext(teslageo::RegionOf(geo), g_tesla_geo);
-                    if (nxt >= 0) {
-                        g_tesla_geo = nxt;
-                        g_tesla_empty = 0;
-                        g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
-                        const auto &ng = teslageo::kEntries[nxt];
-                        LogLine("overlays: Tesla reads empty - trying %ux%u instead", ng.w, ng.h);
-                        return;
-                    }
-                }
-            } else { g_tesla_empty = 0; }
             PublishTesla(in,wide,geo.cols,geo.w,nchunks,rh,h,mode_changed,now,2u);
+            // Refresh even on a hash hit. Anchor the deadline to the sampled
+            // submission so failed reads cannot keep an obsolete frame alive.
+            g_tesla_published_gen.store(gen, std::memory_order_relaxed);
+            const u64 display = g_tesla_display_ns.load();
+            g_tesla_until_ns.store(armTicksToNs(present) + display, std::memory_order_release);
+            if (display > TeslaBridgeNs) ReleaseSample(g_tesla);
             sampled_tick = present;
         }
 
@@ -957,6 +1003,7 @@ namespace ams::mitm::applet {
                     const u32 wake = ::omnirec::menuWakeSequence();
                     if (recording != wasRecording || (recording && wake != wakeSeen)) {
                         RequestTeslaProbe(recording, recording != wasRecording, NowNs());
+                        if (!recording) g_tesla_until_ns = 0;
                         wasRecording = recording;
                     }
                     wakeSeen = wake;
@@ -1088,6 +1135,7 @@ namespace ams::mitm::applet {
         if (!g_armed || cpu == nullptr || dev == 0 || size < AreaNeeded || cached == nullptr || cached_size < CachedNeeded) { return; }
         std::scoped_lock lk(g_area_lock);
         g_tables_ready=false;
+        g_tesla_until_ns = 0;
         g_area = cpu;
         g_cached = cached;
         g_badge_pub=0;
@@ -1147,7 +1195,7 @@ namespace ams::mitm::applet {
                    ((tp & StartupPlane) ? (AgoNs(g_startup_tick.load()) < StartupHoldNs &&
                                             g_startup_generation.load() == g_tesla_buffers_gen.load() &&
                                             AgoNs(g_tesla_present_tick.load()) >= TeslaHoldNs)
-                                        : AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed)) < TeslaHoldNs)) {
+                                        : TeslaCachedFrameLive())) {
             const TeslaDim &td = g_tesla_dim[tp & 1];
             out[n++] = { dev + static_cast<u32>(OffBig[tp & 1]), td.w, td.h, vic::PIXFMT_A8R8G8B8, 0, 0, td.dw, td.dh };
             static bool said = false;
@@ -1175,10 +1223,16 @@ namespace ams::mitm::applet {
             const s32 slot = ParseParcelSlot(static_cast<const u8 *>(in), in_size);
             if (slot < 0) return;
             g_tesla_slot.store(static_cast<u32>(slot), std::memory_order_relaxed);
-            g_tesla_present_tick.store(armGetSystemTick(), std::memory_order_relaxed);
+            const u64 tick = armGetSystemTick();
+            const u64 prior = g_tesla_present_tick.load(std::memory_order_relaxed);
+            const u64 gap = prior && tick > prior ? armTicksToNs(tick-prior) : 0;
+            g_tesla_display_ns.store(TeslaDisplayNs(gap), std::memory_order_relaxed);
+            g_tesla_present_tick.store(tick, std::memory_order_release);
             g_tesla_presents.fetch_add(1, std::memory_order_relaxed);
         } else if (code == 10 || code == 11 || code == 14) {
             // Connect, disconnect and replacement invalidate the old slot.
+            g_tesla_until_ns = 0;
+            g_tesla_display_ns = TeslaBridgeNs;
             g_tesla_present_tick.store(0);
             g_tesla_buffers_gen.fetch_add(1);
         }
