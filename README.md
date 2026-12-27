@@ -57,7 +57,7 @@ To change what you see while recording, go to **Recording settings → Indicator
 <p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="High quality with 1080p and 60 FPS limits and audio enabled"></a></p>
 
 - **Video** uses hardware H.264 encoding with three quality levels. Choose a resolution limit of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
-- **Audio and format** options include MKV by default and standard MP4. Audio is optional and uses 48 kHz stereo PCM. If your player cannot play PCM audio in MP4, try MKV.
+- **Audio and format** — Choose MKV (default) or MP4, with optional lossless 48 kHz, 16-bit stereo PCM audio.
 
 <p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="Filename preview, time options, naming formats and prefix switch"></a></p>
 
@@ -92,6 +92,13 @@ Press **→** on the main screen to open **Recordings** and **←** to return. T
 OmniRec and Switch Frame Tap use the same capture service. Run only one at a time and disable auto-start for the other.
 
 The header shows free system memory. When you turn the module off, a game or system process may still have an open connection. The core continues forwarding requests until those connections close. Save your progress and close the game to release its connections.
+
+</details>
+
+<details>
+<summary><b>My MP4 recording plays without sound</b></summary>
+
+Some players don’t support PCM audio in MP4 files. Try a player that supports PCM in MP4, or choose MKV for future recordings.
 
 </details>
 

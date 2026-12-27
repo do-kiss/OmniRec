@@ -57,7 +57,7 @@
 <p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="高画质、1080p、60 FPS 上限及音频开关"></a></p>
 
 - **画面**　使用硬件 H.264 编码，提供三档画质。分辨率上限可选 720p 或 1080p，帧率上限可选 30 或 60 FPS。实际规格取决于画面来源和可用资源。
-- **声音与容器**　默认保存为 MKV，也可选择普通 MP4。开启音频后录制 48 kHz 双声道 PCM。部分播放器不支持 MP4 中的 PCM 音轨，遇到无声问题可改用 MKV。
+- **声音与格式**　支持 MKV（默认）和 MP4，可选录制 48 kHz、16 位双声道无损 PCM 音频。
 
 <p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="文件名预览、命名依据、格式与前缀开关"></a></p>
 
@@ -92,6 +92,13 @@
 OmniRec 与 Switch Frame Tap 使用同一采集服务，请只运行其中一套，并关闭另一套的自启动。
 
 标题栏显示系统内存池的剩余容量。关闭后台时，已有游戏或系统连接可能仍在使用采集服务。核心会继续转发请求，等连接释放后再退出。可先保存游戏进度并正常关闭游戏。
+
+</details>
+
+<details>
+<summary><b>播放 MP4 录像时没有声音</b></summary>
+
+部分播放器不支持 MP4 中的 PCM 音轨。已有录像可换用支持该音轨的播放器播放，后续录制也可以选择 MKV。
 
 </details>
 
