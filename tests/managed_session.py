@@ -71,18 +71,24 @@ void checkWire(u32 req,u32 mb){
     assert(x.value==-1 && y.value==-1 && g_handle==20 && g_nv_handle==21);
     assert(g_size==packet.size && g_nv_size==packet.nv_size);
 }
+int smRefs=0;
+int smInitialize(){assert(!smRefs);++smRefs;return 0;}
+void smExit(){assert(smRefs==1);--smRefs;}
+#define diagAbortWithResult(...) assert(false)
+'''+b[b.index('static bool smOpen;'):b.index('static void lend(')]+r'''
 struct Service { bool active; };
 bool serviceIsActive(Service* s){return s->active;}
-bool connectReady(Service* s,const char*){return s->active=true;}
+bool connectReady(Service* s,const char*){assert(smRefs==1);return s->active=true;}
 void serviceClose(Service* s){s->active=false;}
 int ticks=0,loans=0,mode=0,attempts=0,guards=0;
-void earlyGuard(Service*){++guards;}
+void earlyGuard(Service*){assert(smRefs==1);++guards;}
 bool wake(Service*,u64 v) {
     if(!v)return mode==1;
     return ++attempts>2;
 }
 void svcSleepThread(u64){assert(++ticks<100);}
 void lend(Service, u32 req){
+    assert(!smRefs);
     ++loans;
     assert(!DonorAccept(req+256,0x29c0000,20,0x40000,21));
     assert(!DonorAccept(req,0x29c0000,20,123,21));
@@ -95,12 +101,21 @@ void lend(Service, u32 req){
 }
 int serviceDispatchOut(Service*,int cmd,u32& r){
     assert(cmd==37);
-    if(ticks<=3){r=0;return 0;} // C is still starting A
+    if(ticks<=3){assert(smRefs==1);r=0;return mode==4 && ticks==2;} // C is still starting A
+    if(mode==3 && ticks==4) loanRequest=(ticks<<8)|42;
     if(ticks==5 || ticks==9) loanRequest=(ticks<<8)|42;
     r=ticks<12?DonorRequest():0;
     return mode==2 && ticks==6;
 }
 '''+session+r'''
+int run(Service* c) {
+    __appInit();
+    int rc=session(c);
+    assert(smRefs==(rc?1:0));
+    __appExit();
+    assert(!smRefs);
+    return rc;
+}
 int main(){
     for(u32 mb:{22,26,30,34,38,42}){
         loanRequest=0xa1b200|mb;
@@ -110,16 +125,20 @@ int main(){
     Service c{true};
     for(int n=0;n<100;n++){
         ticks=attempts=loans=0;
-        assert(!session(&c) && ticks==12 && loans==2 && c.active && guards==n+1);
+        assert(!run(&c) && ticks==12 && loans==2 && c.active && guards==n+1);
     }
     ticks=attempts=loans=0; mode=1;
-    assert(session(&c)==1 && !loans && c.active);
+    assert(run(&c)==1 && !loans && c.active);
     ticks=attempts=loans=0; mode=2;
-    assert(!session(&c) && ticks==6 && c.active);
+    assert(!run(&c) && ticks==6 && c.active);
+    ticks=attempts=loans=0; mode=3;
+    assert(!run(&c) && loans==3 && c.active);
+    ticks=attempts=loans=0; mode=4;
+    assert(!run(&c) && loans==2 && c.active);
     loanRequest=0x12a; DonorFailed(0x12a,42);
     assert(g_state==2 && g_fail_rc==42 && loanRequest==1);
 }
 ''')
     subprocess.run(['c++','-std=c++20','-I',src,f,path/'client.o','-o',path/'test'],check=True)
     subprocess.run([path/'test'],timeout=4,check=True)
-print('Managed session: C to C++ wire format, six loan sizes, 100 toggles, two loans per session, late replies, failure, conflict and core exit OK')
+print('Managed session: C to C++ wire format, six loan sizes, 100 toggles, SM release before lending, reconnect before activation, two loans per session, late replies, failure, conflict and core exit OK')

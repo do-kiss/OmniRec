@@ -19,11 +19,20 @@ void __libnx_initheap(void) {
     fake_heap_end   = g_inner_heap + sizeof(g_inner_heap);
 }
 
+static bool smOpen;
+
 void __appInit(void) {
     if (R_FAILED(smInitialize())) { diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_SM)); }
+    smOpen=true;
 }
 
-void __appExit(void) { smExit(); }
+static void releaseSm(void) {
+    if (!smOpen) return;
+    smExit();
+    smOpen=false;
+}
+
+void __appExit(void) { releaseSm(); }
 
 static void lend(Service ctl, u32 request) {
     const u32 cap_mb=request & 255;
@@ -168,14 +177,19 @@ static int session(Service *guard) {
     int result=1;
     for(unsigned n=0;active || n<7200;++n) {
         if(!active && wake(guard,0)) break; // rejected, e.g. capture conflict
-        if(serviceIsActive(&ctl) || connectReady(&ctl,"omrec")) {
+        if(serviceIsActive(&ctl) || (!active && connectReady(&ctl,"omrec"))) {
             u32 request=0;
             if(R_FAILED(serviceDispatchOut(&ctl,37,request))) {
                 serviceClose(&ctl);
                 if(active) break;
             } else if(request) {
-                if(!active && request==1) earlyGuard(&ctl);
-                active=true;
+                if(!active) {
+                    if(request==1) earlyGuard(&ctl);
+                    // All lookups are complete. The control and NV handles
+                    // remain valid after closing our Applet-group SM session.
+                    releaseSm();
+                    active=true;
+                }
                 result=0;
                 if((request&255)>=22 && (request&255)<=42) lend(ctl,request);
             } else if(active) break;

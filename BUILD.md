@@ -19,7 +19,7 @@ The build copies the required Atmosphère libraries into `libraries/` and patche
 
 ## Output
 
-`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.76-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. C starts before HOME to monitor mapping queries. B's boot flag controls whether the recording module starts automatically.
+`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.77-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. C starts before HOME to monitor mapping queries. B's boot flag controls whether the recording module starts automatically. A and C use the System resource group. B keeps the Applet memory pool for transfer memory and closes its SM connection after the initial service lookups. Reboot once after upgrading from a build where C used the Applet resource group so the resident launcher runs with the new process metadata.
 
 | Component | Program ID | Role |
 | --- | --- | --- |

@@ -50,7 +50,7 @@ struct Menu {
 int main(int argc,char** argv) {
     using namespace omnirec::update;
     assert(supportsReload("0.9.27") && supportsReload("0.9.23"));
-    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.76") &&
+    assert(!supportsReload(OMNI_VERSION) && supportsReload("0.9.76") && !supportsReload("0.9.255") &&
            !supportsReload("0.9.2x") && !supportsReload("0.9.22"));
     Menu m;
     m.info.enabled=1;

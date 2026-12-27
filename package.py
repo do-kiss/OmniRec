@@ -29,7 +29,13 @@ def stage():
             files[name]=b[table+n+offset:table+n+offset+length]
         assert files[b'main'][:4]==b'NSO0'
         npdm=files[b'main.npdm']
-        assert struct.unpack_from('<Q',npdm,npdm.index(b'ACI0')+16)[0]==int(title,16)
+        aci=npdm.index(b'ACI0')
+        assert struct.unpack_from('<Q',npdm,aci+16)[0]==int(title,16)
+        # PM assigns the resource group from the program type, independently of the memory pool.
+        off,size=struct.unpack_from('<II',npdm,aci+0x30)
+        caps=struct.iter_unpack('<I',npdm[aci+off:aci+off+size])
+        types=[(cap>>14)&7 for (cap,) in caps if (cap&0x3fff)==0x1fff]
+        assert types==[2 if title.endswith('B') else 0], (title,types)
         assert struct.unpack_from('<I',npdm,0x18)[0]==(major<<16)|(minor<<8)|patch
         assert npdm[0x20:0x30].split(b'\0')[0]==path.stem.encode()
         assert b'omrec' in npdm and b'sftap' not in npdm
