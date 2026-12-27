@@ -1,3 +1,4 @@
+#include "capture_debug.hpp"
 #include "hooks.hpp"
 /*
  * v0.7.14: the system overlays in the stream. Off unless config.ini has
@@ -142,6 +143,10 @@ namespace ams::mitm::applet {
         constinit std::atomic<u32> g_bar_pub{0};
         constinit std::atomic<u64> g_bar_change_tick{0};
         constinit std::atomic<u32> g_tesla_pub{0};
+        constinit std::atomic<u64> g_startup_tick{0};
+        constinit std::atomic<u32> g_startup_generation{0};
+        constexpr u32 StartupPlane = 16;
+        constexpr u64 StartupHoldNs = UINT64_C(120000000);
         /* the size of what each of our two Tesla buffers holds (w x h) and
          * where the VIC draws it (dw x dh): 448x720 1:1, or a wide band */
         struct TeslaDim { u32 w, h, dw, dh; };
@@ -194,18 +199,23 @@ namespace ams::mitm::applet {
         struct Proc {
             svc::Handle h = svc::InvalidHandle;
             u64 base = 0;
+            u64 pid = 0;
             u64 retry_at = 0;
             const char *name = "";
         };
         constinit Proc g_od, g_tesla;
 
-        void Detach(Proc &p, const char *why) {
-            if (p.h != svc::InvalidHandle) {
-                svc::CloseHandle(p.h);
-                LogLine("overlays: %s detached (%s)", p.name, why);
-            }
+        // Retain the region hint between short samples, never the handle.
+        void ReleaseSample(Proc &p) {
+            if (p.h == svc::InvalidHandle) return;
+            if (R_SUCCEEDED(svc::CloseHandle(p.h))) ::omnirec::captureDebug.released();
             p.h = svc::InvalidHandle;
+        }
+        void Detach(Proc &p, const char *why) {
+            ReleaseSample(p);
             p.base = 0;
+            p.retry_at = NowNs() + UINT64_C(500000000);
+            LogLine("overlays: %s detached (%s)", p.name, why);
         }
         /* a debug event (a thread starting or ending) stops the whole process
          * until it is answered */
@@ -259,32 +269,44 @@ namespace ams::mitm::applet {
             }
             return -1;
         }
-        /* keep: stay attached without the region (Tesla makes its buffers as it
-         * opens - ovl3d found none 0.3 s in, detached and waited 5 s, and a
-         * menu opened and closed within that never showed) */
-        bool Attach(Proc &p, u64 program, u64 region, bool keep = false) {
-            if (p.h != svc::InvalidHandle) { return true; }
-            if (NowNs() < p.retry_at) { return false; }
-            p.retry_at = NowNs() + UINT64_C(5000000000);
+        bool Acquire(Proc &p, u64 program) {
+            if (p.h != svc::InvalidHandle) return true;
+            if (NowNs() < p.retry_at) return false;
+            p.retry_at = NowNs() + UINT64_C(500000000);
             const u64 pid = PidOf(program);
-            if (pid == 0) { return false; }
+            if (!pid) return false;
             svc::Handle h = svc::InvalidHandle;
             if (const Result rc = svc::DebugActiveProcess(std::addressof(h), pid); R_FAILED(rc)) {
-                LogLine("overlays: %s (pid %llu) - DebugActiveProcess rc=0x%x", p.name, static_cast<unsigned long long>(pid), rc.GetValue());
+                ::omnirec::captureDebug.failed(rc.GetValue(), true);
                 return false;
             }
-            u32 nev = 0;
-            static_cast<void>(DbgResume(h, std::addressof(nev)));
             p.h = h;
-            p.base = FindRegion(h, region);
-            if (p.base == 0) {
-                LogLine("overlays: %s (pid %llu) - no %llu KB region yet", p.name, static_cast<unsigned long long>(pid), static_cast<unsigned long long>(region / 1024));
-                if (keep) { return true; }
-                Detach(p, "no frame buffers");
+            ::omnirec::captureDebug.acquired(true);
+            u32 nev = 0;
+            if (R_FAILED(DbgResume(h, std::addressof(nev)))) {
+                Detach(p, "resume failed");
                 return false;
             }
-            LogLine("overlays: %s attached (pid %llu), frame buffers at %010llx", p.name, static_cast<unsigned long long>(pid), static_cast<unsigned long long>(p.base));
+            if (pid != p.pid) p.base = 0;
+            p.pid = pid;
+            p.retry_at = 0;
             return true;
+        }
+
+        bool AcquireDisplay() {
+            if (g_od.h != svc::InvalidHandle) return true;
+            if (!Acquire(g_od, OverlayDispProgramId)) return false;
+            if (g_od.base) {
+                svc::MemoryInfo mi{};
+                svc::PageInfo pi{};
+                if (DbgQuery(g_od.h, &mi, &pi, g_od.base) && mi.base_address == g_od.base &&
+                    mi.size == OdRegionBytes && (mi.permission & svc::MemoryPermission_Read) &&
+                    ((mi.attribute & svc::MemoryAttribute_DeviceShared) || mi.device_count)) return true;
+            }
+            g_od.base = FindRegion(g_od.h, OdRegionBytes);
+            if (g_od.base) return true;
+            Detach(g_od, "no frame buffers");
+            return false;
         }
 
         /* premultiplied RGBA8 -> straight, in place; true if any pixel shows */
@@ -342,10 +364,6 @@ namespace ams::mitm::applet {
         constinit u32 g_bar_hash[2] = {}, g_bar_turn = 0;
         constinit bool g_bar_seen[2] = {};
         void StepBar() {
-            if (g_od.h == svc::InvalidHandle) {
-                if (!Attach(g_od, OverlayDispProgramId, OdRegionBytes)) { return; }
-                g_bar_seen[0] = g_bar_seen[1] = false;
-            }
             const u32 b = (g_bar_turn++) & 1;
             u8 *r0 = g_cached + CachedBar;
             const u64 va = g_od.base + b * OdBufBytes;
@@ -546,16 +564,16 @@ namespace ams::mitm::applet {
             PanelStep(p);
         }
 
-        void StepPanels() {
+        void StepPanels(bool quick, bool power) {
             const u64 buf = g_od.base + (g_fs.turn & 1) * OdBufBytes;
             const bool fs = BlockShows(buf, 2, 10) && BlockShows(buf, 2, 40);
-            PanelWatch(g_fs, fs);
+            PanelWatch(g_fs, power && fs);
             if (fs) {
                 if (g_qs_active.load(std::memory_order_relaxed)) { PanelWatch(g_qs, false); }
                 return;
             }
             const u64 qbuf = g_od.base + (g_qs.turn & 1) * OdBufBytes;
-            PanelWatch(g_qs, BlockShows(qbuf, 2, 65));
+            PanelWatch(g_qs, quick && BlockShows(qbuf, 2, 65));
         }
 
         /* Tesla: while it presents, its last queued buffer 10 times a second */
@@ -581,7 +599,7 @@ namespace ams::mitm::applet {
                           u32 h,bool mode_changed,u64 now,u32 flags) {
             u8 *out=g_cached+CachedTeslaOut;
             const u32 pub = g_tesla_pub.load(std::memory_order_relaxed);
-            if (!mode_changed && (pub & (2u|MenuPlane|MenuRight)) == flags && h == g_tesla_hash) { return; }
+            if (!mode_changed && (pub & (2u|MenuPlane|MenuRight|StartupPlane)) == flags && h == g_tesla_hash) { return; }
             g_tesla_busy_until = now + UINT64_C(1000000000);
             const u32 di = (pub & 2) ? ((pub & 1) ^ 1) : 0;
             u8 *dst = g_area + OffBig[di];
@@ -611,46 +629,179 @@ namespace ams::mitm::applet {
             ++g_tesla_frames;
         }
 
-        void StepTesla() {
+        // A vi:m session opened before this module cannot supply queueBuffer
+        // events. Never treat its existing pixels as a submitted frame.
+        struct StartupProbe {
+            u64 until = 0, next = 0, base = 0, pid = 0, priorPresent = 0;
+            u32 generation = 0;
+            u32 last[2]{};
+            bool baseline = false, reported = false;
+        };
+        constinit StartupProbe g_startup{};
+
+        // Only queueBuffer is evidence that the currently visible layer
+        // is tracked. A connection or a transaction from an earlier recording
+        // must not disable fallback for the lifetime of the sysmodule.
+        bool TeslaPresentRecent() {
+            return AgoNs(g_tesla_present_tick.load()) < TeslaHoldNs;
+        }
+
+        void RequestTeslaProbe(bool recording, bool start, u64 now) {
+            g_startup = {};
+            g_startup_tick = 0;
+            if (!recording || !::omnirec::recordsLayer(::omnirec::VideoLayer::Overlays)) return;
+            g_startup.priorPresent = g_tesla_present_tick.load();
+            g_startup.until = now + (start ? UINT64_C(5000000000) : UINT64_C(2000000000));
+            LogLine("overlays: Tesla check requested (%s)", start ? "record" : "menu key");
+        }
+
+        void StepTeslaStartup(u64 now) {
+            auto &p = g_startup;
+            if (now >= p.until || TeslaPresentRecent()) {
+                g_startup_tick = 0;
+                return;
+            }
+            if (now < p.next) return;
+            p.next = now + UINT64_C(80000000);
+            // A failed, transparent or unchanged sample cannot extend visibility.
+            bool accepted = false;
+            ON_SCOPE_EXIT { if (!accepted) g_startup_tick = 0; };
+            if (g_od.h != svc::InvalidHandle || ::omnirec::captureDebug.live.load() >= 2 ||
+                !Acquire(g_tesla, TeslaProgramId)) {
+                p.baseline = false;
+                return;
+            }
+            ON_SCOPE_EXIT { ReleaseSample(g_tesla); };
+            const u32 generation = g_tesla_buffers_gen.load();
+            if (p.pid != g_tesla.pid || p.generation != generation) {
+                p.pid = g_tesla.pid;
+                p.generation = generation;
+                p.base = 0;
+                p.baseline = false;
+            }
+            if (!p.base) {
+                p.base = FindRegion(g_tesla.h, TeslaRegion);
+                if (!p.base) { p.next = now + UINT64_C(500000000); return; }
+            }
+            // Sample both 448x720 slots in existing conversion scratch. Only
+            // visible pixels contribute to activity (ignore transparent RGB).
+            constexpr size_t offsets[] = { 0, 11*BlockBytes, 2*TeslaSrcRow+6*BlockBytes,
+                                           4*TeslaSrcRow+2*BlockBytes, 5*TeslaSrcRow+11*BlockBytes };
+            constexpr size_t blocks = sizeof(offsets)/sizeof(offsets[0]);
+            static_assert(2*blocks*BlockBytes <= TeslaDstRow);
+            u8 *samples = g_cached + CachedTeslaOut;
+            u32 fingerprint[2]{};
+            bool visible[2]{};
+            for (u32 slot=0; slot<2; ++slot) {
+                u32 hash = 2166136261u;
+                for (size_t i=0; i<blocks; ++i) {
+                    auto *dst = samples + (slot*blocks+i)*BlockBytes;
+                    if (!DbgRead(g_tesla.h, dst, p.base+slot*TeslaSrcBuf+offsets[i], BlockBytes)) {
+                        p.baseline = false;
+                        p.base = 0;
+                        return;
+                    }
+                    const size_t length = (i+1 == blocks) ? 10*512 : BlockBytes;
+                    for (size_t j=0; j<length; j+=2) {
+                        const bool alpha = (dst[j+1] & 0xf0) != 0;
+                        visible[slot] |= alpha;
+                        hash = (hash ^ (alpha ? (dst[j] | (u32(dst[j+1]) << 8)) : 0u))*16777619u;
+                    }
+                }
+                fingerprint[slot] = hash;
+            }
+            const bool fresh = p.baseline && visible[0] && visible[1] &&
+                               p.last[0]!=fingerprint[0] && p.last[1]!=fingerprint[1];
+            p.last[0]=fingerprint[0]; p.last[1]=fingerprint[1]; p.baseline=true;
+            if (!fresh || TeslaPresentRecent()) return;
+            u8 *in = g_cached + CachedTeslaIn;
+            if (!DbgRead(g_tesla.h, in, p.base, TeslaSrcBuf)) { p.baseline=false; p.base=0; return; }
+            for (size_t i=0; i<blocks; ++i) {
+                if (std::memcmp(in+offsets[i], samples+i*BlockBytes, BlockBytes)) return;
+            }
+            ReleaseSample(g_tesla);
+            u32 rh[6], hash=2166136261u;
+            for (u32 i=0; i<6; ++i) {
+                rh[i]=Fnv(in+i*TeslaSrcRow,TeslaSrcRow);
+                hash=(hash^rh[i])*16777619u;
+            }
+            if (TeslaPresentRecent() || generation != g_tesla_buffers_gen.load() ||
+                NowNs() >= p.until || ::omnirec::ownMenuVisible()) return;
+            PublishTesla(in,false,14,TeslaW,6,rh,hash,false,now,2u|StartupPlane);
+            g_startup_generation.store(generation, std::memory_order_relaxed);
+            g_startup_tick.store(armGetSystemTick(),std::memory_order_release);
+            // Keep looking while the menu is active, but extend the search
+            // window only, never the 120 ms visibility deadline.
+            const u64 extend = now + UINT64_C(2000000000);
+            if (extend > p.until) p.until = extend;
+            accepted = true;
+            if (!p.reported) {
+                p.reported=true;
+                LogLine("overlays: Tesla fallback confirmed both buffers changing");
+            }
+        }
+
+        void StepTesla(bool enabled) {
+            if (!enabled || g_qs_active || g_fs_active || (g_tesla_pub.load() & MenuPlane)) {
+                g_startup.baseline = false;
+                g_startup_tick = 0;
+            }
             if(g_tesla_pub.load() & MenuPlane) {
+                ReleaseSample(g_tesla);
                 if(AgoNs(g_menu_tick.load())<TeslaHoldNs) return;
                 g_tesla_pub=0;
                 g_tesla_held_valid[0]=g_tesla_held_valid[1]=false;
             }
-            const u64 age = AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed));
-            if (age > UINT64_C(2000000000)) {
-                if (g_tesla.h != svc::InvalidHandle) { Detach(g_tesla, "it stopped presenting"); }
+            if (g_startup.until) {
+                const u64 t = NowNs();
+                // A presentation just before the key edge may belong to
+                // the previous session. Wait for a new one before disarming.
+                const bool recent = TeslaPresentRecent();
+                if ((recent && g_tesla_present_tick.load() != g_startup.priorPresent) || t >= g_startup.until) {
+                    if (g_startup.reported)
+                        LogLine("overlays: Tesla fallback ended (%s)", recent ? "queueBuffer" : "idle");
+                    g_startup = {};
+                    g_startup_tick = 0;
+                } else if (!recent && enabled && !g_qs_active && !g_fs_active && !::omnirec::ownMenuVisible()) {
+                    ReleaseSample(g_tesla);
+                    if (!(g_tesla_pub.load() & StartupPlane)) g_tesla_pub = 0;
+                    StepTeslaStartup(t);
+                    return;
+                } else {
+                    g_startup.baseline = false;
+                    g_startup_tick = 0;
+                }
+            }
+            if (g_tesla_pub.load() & StartupPlane) {
+                g_tesla_pub = 0;
+                g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
+            }
+            static u64 sampled_tick = 0;
+            const u64 present = g_tesla_present_tick.load(std::memory_order_relaxed);
+            const u64 age = AgoNs(present);
+            if (!enabled || age > TeslaHoldNs || g_qs_active || g_fs_active) {
+                ReleaseSample(g_tesla);
                 g_tesla_pub.store(0, std::memory_order_relaxed);
+                g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
                 return;
             }
-            if (age > TeslaHoldNs) { return; }
-            if (g_qs_active.load(std::memory_order_relaxed) || g_fs_active.load(std::memory_order_relaxed)) { g_tesla_held_valid[0] = g_tesla_held_valid[1] = false; return; }   /* the panel has the buffers */
             const u64 now = NowNs();
             if (now < g_tesla_next_ns) { return; }
+            const u32 gen = g_tesla_buffers_gen.load(std::memory_order_relaxed);
+            if (!::omnirec::needsTeslaRead(present, sampled_tick, (g_tesla_pub.load() & 2u) != 0,
+                                           gen != g_tesla_gen_seen, g_tesla_empty != 0)) {
+                ReleaseSample(g_tesla);
+                return;
+            }
             /* 20 looks a second while the menu is moving (someone navigates
              * it, or Horizon OC's live numbers), 10 while it sits still */
             g_tesla_next_ns = now + (now < g_tesla_busy_until ? UINT64_C(50000000) : UINT64_C(100000000));
-            const u32 gen = g_tesla_buffers_gen.load(std::memory_order_relaxed);
-            if (g_tesla.h != svc::InvalidHandle && gen != g_tesla_gen_seen) { g_tesla.base = 0; g_tesla_geo = -1; g_tesla_empty = 0; g_tesla_held_valid[0] = g_tesla_held_valid[1] = false; g_tesla_was_wide = false; }   /* new buffers: find them again */
+            if (gen != g_tesla_gen_seen) { g_tesla.base = 0; g_tesla_geo = -1; g_tesla_empty = 0; g_tesla_held_valid[0] = g_tesla_held_valid[1] = false; g_tesla_was_wide = false; }   /* new buffers: find them again */
             g_tesla_gen_seen = gen;
-            if (g_tesla.h == svc::InvalidHandle) {
-                /* attach without demanding a region yet: the geometry (stock
-                 * 1344 KB or a larger libultrahand layer) is discovered below */
-                if (NowNs() < g_tesla.retry_at) { return; }
-                g_tesla.retry_at = NowNs() + UINT64_C(5000000000);
-                const u64 pid = PidOf(TeslaProgramId);
-                if (pid == 0) { return; }
-                svc::Handle h = svc::InvalidHandle;
-                if (const Result rc = svc::DebugActiveProcess(std::addressof(h), pid); R_FAILED(rc)) {
-                    LogLine("overlays: %s (pid %llu) - DebugActiveProcess rc=0x%x", g_tesla.name, static_cast<unsigned long long>(pid), rc.GetValue());
-                    return;
-                }
-                u32 nev = 0;
-                static_cast<void>(DbgResume(h, std::addressof(nev)));
-                g_tesla.h = h;
-                g_tesla.base = 0;
+            if (!Acquire(g_tesla, TeslaProgramId)) return;
+            if (!g_tesla.base) {
                 g_tesla_geo = -1;
-                LogLine("overlays: %s attached (pid %llu)", g_tesla.name, static_cast<unsigned long long>(pid));
+                g_tesla_held_valid[0] = g_tesla_held_valid[1] = false;
             }
             if (g_tesla.base == 0 || g_tesla_geo < 0) {
                 /* looked for again every look while it presents */
@@ -765,6 +916,7 @@ namespace ams::mitm::applet {
                 }
             } else { g_tesla_empty = 0; }
             PublishTesla(in,wide,geo.cols,geo.w,nchunks,rh,h,mode_changed,now,2u);
+            sampled_tick = present;
         }
 
         // Only update the timer on a second/position change. The overlay
@@ -792,6 +944,8 @@ namespace ams::mitm::applet {
             g_od.name = "overlayDisp";
             g_tesla.name = "Tesla";
             u64 minute = NowNs() + UINT64_C(60000000000);
+            bool wasRecording = false;
+            u32 wakeSeen = ::omnirec::menuWakeSequence();
             for (u32 tick = 0;; ++tick) {
                 os::SleepThread(TimeSpan::FromMilliSeconds(10));
                 /* answer debug events every 10 ms */
@@ -799,9 +953,22 @@ namespace ams::mitm::applet {
                 Pump(g_tesla);
                 {
                     std::scoped_lock lk(g_area_lock);
-                    if (!g_area_up.load(std::memory_order_relaxed) || !g_calibrated.load(std::memory_order_relaxed)) {
-                        if (g_od.h != svc::InvalidHandle) { Detach(g_od, "not streaming"); }
-                        if (g_tesla.h != svc::InvalidHandle) { Detach(g_tesla, "not streaming"); }
+                    const bool recording = ::omnirec::captureRunning();
+                    const u32 wake = ::omnirec::menuWakeSequence();
+                    if (recording != wasRecording || (recording && wake != wakeSeen)) {
+                        RequestTeslaProbe(recording, recording != wasRecording, NowNs());
+                        wasRecording = recording;
+                    }
+                    wakeSeen = wake;
+                    if (!g_area_up.load(std::memory_order_relaxed) || !g_calibrated.load(std::memory_order_relaxed) ||
+                        !recording) {
+                        ReleaseSample(g_od);
+                        ReleaseSample(g_tesla);
+                        g_bar_seen[0] = g_bar_seen[1] = false;
+                        g_bar_pub = g_tesla_pub = g_badge_pub = 0;
+                        PanelWatch(g_qs, false);
+                        PanelWatch(g_fs, false);
+                        g_startup.baseline = false;
                         g_tables_ready = false;
                         continue;
                     }
@@ -817,12 +984,44 @@ namespace ams::mitm::applet {
                         g_tables_ready = true;
                     }
                     const u64 t0 = NowNs();
-                    if ((tick % 10) == 0) {
-                        StepBar();
+                    using ::omnirec::recordsLayer;
+                    using ::omnirec::VideoLayer;
+                    const bool volume = recordsLayer(VideoLayer::Volume);
+                    const bool quick = recordsLayer(VideoLayer::Quick);
+                    const bool power = recordsLayer(VideoLayer::Power);
+                    if (!quick) PanelWatch(g_qs, false);
+                    if (!power) PanelWatch(g_fs, false);
+                    if (!volume) {
+                        g_bar_seen[0] = g_bar_seen[1] = false;
+                        g_bar_pub = 0;
                     }
-                    /* the panels: 20 looks a second */
-                    if ((tick % 5) == 0 && g_od.h != svc::InvalidHandle) { StepPanels(); }
-                    StepTesla();   /* it keeps its own pace */
+                    // Only one auxiliary handle. Batch the display reads, then
+                    // give Tesla the slot unless a panel owns the big buffers.
+                    const ::omnirec::LayerPoll poll(tick, volume, quick, power, g_qs_active || g_fs_active);
+                    const bool overlays = recordsLayer(VideoLayer::Overlays);
+                    // When both are due, finish Tesla on the existing handle
+                    // before switching targets. Never defer the display poll.
+                    const bool teslaFirst = poll.needed() && g_tesla.h != svc::InvalidHandle &&
+                                            t0 >= g_tesla_next_ns;
+                    if (teslaFirst) {
+                        StepTesla(overlays);
+                        if (g_tesla.h != svc::InvalidHandle) ++::omnirec::captureDebug.reused;
+                    }
+                    if (poll.needed()) {
+                        ReleaseSample(g_tesla);
+                        const auto old_pid = g_od.pid;
+                        if (AcquireDisplay()) {
+                            if (old_pid != g_od.pid) g_bar_seen[0] = g_bar_seen[1] = false;
+                            if (poll.bar) StepBar();
+                            if (poll.panels && g_od.h != svc::InvalidHandle) StepPanels(quick, power);
+                        }
+                        if (g_od.h == svc::InvalidHandle) {
+                            PanelWatch(g_qs, false);
+                            PanelWatch(g_fs, false);
+                        }
+                    }
+                    if (!g_qs_active && !g_fs_active) ReleaseSample(g_od);
+                    if (!teslaFirst) StepTesla(overlays);
                     StepBadge();
                     g_work_ns += NowNs() - t0;
                 }
@@ -848,14 +1047,6 @@ namespace ams::mitm::applet {
         if (g_armed || probe) { g_ovl_vi_mitm.store(true, std::memory_order_relaxed); }
         if (g_armed) {
             LogLine("overlays: on (%s) - the volume bar, quick settings, power menu and Tesla/Ultrahand in the stream; Tesla's new vi:m sessions are wrapped (never captured)", on ? "config" : "overlays.txt");
-            /* v0.7.23 (#79): Tesla shows in the stream through its vi:m session,
-             * and only a session opened after ours is up passes through us - one
-             * from before (Ultrahand started first) stays invisible until it
-             * opens a new one (another overlay, a reload) */
-            if (const u64 pid = PidOf(TeslaProgramId); pid != 0) {
-                LogLine("overlays: Tesla/Ultrahand (pid %llu) started before OmniRec - it shows in the stream once it opens its display again (switch to another overlay and back)",
-                        static_cast<unsigned long long>(pid));
-            }
             SFT_ABORT_UNLESS(os::CreateThread(std::addressof(g_ovl_thread), OverlayThread, nullptr, g_ovl_stack, sizeof(g_ovl_stack), ThreadBasePriority()));
             os::SetThreadNamePointer(std::addressof(g_ovl_thread), "OmniRec.Overlays");
             os::StartThread(std::addressof(g_ovl_thread));
@@ -952,7 +1143,11 @@ namespace ams::mitm::applet {
             if(n<max && tick && ::omnirec::wantsMenuFrame() && AgoNs(tick)<TeslaHoldNs)
                 out[n++]={dev+static_cast<u32>(OffBig[tp&1]),TeslaW,TeslaH,vic::PIXFMT_A8R8G8B8,
                           (tp&MenuRight)?1280-TeslaW:0u,0,TeslaW,TeslaH};
-        } else if (n < max && recordsLayer(VideoLayer::Overlays) && (tp & 2) && AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed)) < TeslaHoldNs) {
+        } else if (n < max && recordsLayer(VideoLayer::Overlays) && (tp & 2) &&
+                   ((tp & StartupPlane) ? (AgoNs(g_startup_tick.load()) < StartupHoldNs &&
+                                            g_startup_generation.load() == g_tesla_buffers_gen.load() &&
+                                            AgoNs(g_tesla_present_tick.load()) >= TeslaHoldNs)
+                                        : AgoNs(g_tesla_present_tick.load(std::memory_order_relaxed)) < TeslaHoldNs)) {
             const TeslaDim &td = g_tesla_dim[tp & 1];
             out[n++] = { dev + static_cast<u32>(OffBig[tp & 1]), td.w, td.h, vic::PIXFMT_A8R8G8B8, 0, 0, td.dw, td.dh };
             static bool said = false;
@@ -978,11 +1173,14 @@ namespace ams::mitm::applet {
         g_tesla_txns.fetch_add(1, std::memory_order_relaxed);
         if (code == 7) {
             const s32 slot = ParseParcelSlot(static_cast<const u8 *>(in), in_size);
-            if (slot >= 0) { g_tesla_slot.store(static_cast<u32>(slot), std::memory_order_relaxed); }
+            if (slot < 0) return;
+            g_tesla_slot.store(static_cast<u32>(slot), std::memory_order_relaxed);
             g_tesla_present_tick.store(armGetSystemTick(), std::memory_order_relaxed);
             g_tesla_presents.fetch_add(1, std::memory_order_relaxed);
-        } else if (code == 14) {
-            g_tesla_buffers_gen.fetch_add(1, std::memory_order_relaxed);
+        } else if (code == 10 || code == 11 || code == 14) {
+            // Connect, disconnect and replacement invalidate the old slot.
+            g_tesla_present_tick.store(0);
+            g_tesla_buffers_gen.fetch_add(1);
         }
         if (code < 16 && g_tesla_logged[code] < 3) {
             ++g_tesla_logged[code];

@@ -1,3 +1,4 @@
+#include "capture_debug.hpp"
 #include "hooks.hpp"
 /*
  * applet-mitm - hand-rolled nvdrv access + VIC hardware blit.
@@ -3610,10 +3611,12 @@ namespace ams::mitm::applet {
             ::ams::svc::Handle dbg = ::ams::svc::InvalidHandle;
             const u64 f0 = armTicksToNs(armGetSystemTick());
             if (const Result ra = ::ams::svc::DebugActiveProcess(std::addressof(dbg), vpid); R_FAILED(ra)) {
+                ::omnirec::captureDebug.failed(ra.GetValue());
                 LogLine("   live-ui: attach to vi rc=0x%x", ra.GetValue());
                 os::SleepThread(TimeSpan::FromSeconds(5));
                 return false;
             }
+            ::omnirec::captureDebug.acquired();
             u32 nev = 0;
             const Result rr = DbgResume(dbg, std::addressof(nev));
             const u64 held_us = (armTicksToNs(armGetSystemTick()) - f0) / 1000;

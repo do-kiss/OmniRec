@@ -240,4 +240,41 @@ void capturePolicy() {
     assert(m.frames==4 && m.gapCount==2 && m.maxGapUs==6290001);
     puts("Album recovery, 720p and 1080p budgets, idle release and gap statistics OK");
 }
-int main(){ capturePolicy(); controls(); simulate(30); simulate(60); }
+#include "capture_debug.hpp"
+static void debugBudget() {
+    using omnirec::needsTeslaRead;
+    assert(!needsTeslaRead(5,5,true,false,false));
+    assert(needsTeslaRead(6,5,true,false,false));
+    assert(needsTeslaRead(5,5,false,false,false));
+    assert(needsTeslaRead(5,5,true,true,false));
+    assert(needsTeslaRead(5,5,true,false,true));
+    omnirec::CaptureDebug d;
+    d.acquired();
+    d.begin();
+    assert(d.live==1 && d.peak==1);
+    for(unsigned mask=0;mask<8;mask++) {
+        unsigned samples=0, panels=0, bars=0;
+        for(unsigned t=0;t<100;t++) {
+            omnirec::LayerPoll idle(t,mask&1,mask&2,mask&4,false);
+            omnirec::LayerPoll open(t,mask&1,mask&2,mask&4,true);
+            if(idle.needed()) {
+                d.acquired(true);
+                ++samples;
+                d.released();
+            }
+            panels+=open.panels;
+            bars+=open.bar;
+        }
+        assert(samples==(mask?10:0));
+        assert(panels==((mask&6)?20:0));
+        assert(bars==((mask&1)?10:0));
+    }
+    d.failed(12,true);
+    d.failed(15);
+    assert(d.peak==2 && d.live==1 && d.samples==70);
+    assert(d.mainFailures==1 && d.auxFailures==1 && d.lastError==15);
+    d.released();
+    d.begin();
+    assert(!d.live && !d.peak && !d.samples && !d.mainFailures && !d.auxFailures && !d.lastError);
+}
+int main(){ debugBudget(); capturePolicy(); controls(); simulate(30); simulate(60); }

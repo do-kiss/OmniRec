@@ -1,3 +1,4 @@
+#include "capture_debug.hpp"
 // OmniRec, GPL-2.0. Replace Frame Tap's network transport in the build copy.
 // No listener, beacon or socket. One producer, bounded asynchronous SD output.
 #include "applet_mitm_net.hpp"
@@ -567,6 +568,10 @@ void stop(const char *why) {
         LogLine("record: result=%s parts=%u bytes=%" PRIu64 " duration_ms=%" PRIu64 " save_ms=%" PRIu64 " first_file=%s",
             !ok?"close-failed":why?why:!named?"rename-failed":rec.saved?"saved":"no-frames",
             rec.partIndex,rec.sink.previousBytes+rec.sink.position(),rec.totalMediaMs,saveTime,path[0]?path:"-");
+        const auto &debug=::omnirec::captureDebug;
+        LogLine("kdebug: direct=%u peak=%u aux_attaches=%u main_fail=%u aux_fail=%u last_rc=0x%x tesla_reuse=%u",
+                debug.live.load(),debug.peak.load(),debug.samples.load(),debug.mainFailures.load(),
+                debug.auxFailures.load(),debug.lastError.load(),debug.reused.load());
         LogLine("record: frames=%" PRIu64 " gaps_250ms=%" PRIu64 " max_gap_ms=%" PRIu64,m.frames,m.gapCount,m.maxGapUs/1000);
         if(rec.soundEnabled && rec.saved && ok)
             LogLine("record: pcm_ms=%" PRIu64 " silence_added_ms=%" PRIu64 " overlap_removed_ms=%" PRIu64 " audio_minus_video_ms=%" PRId64,
@@ -792,6 +797,7 @@ void poll(void *) {
             rec.rate=omnirec::fps(current.load());
             rec.soundEnabled=!(current.load()&8);
             rec.mp4=useMp4.load();
+            ::omnirec::captureDebug.begin();
             LogLine("record: start format=%s max_height=%u fps_limit=%u audio=%u layers=0x%02x",
                     rec.mp4?"mp4":"mkv",omnirec::resolution(current.load()),rec.rate,unsigned(rec.soundEnabled),unsigned(recordedLayers.load()));
             rec.sink.reset(omnirec::naming(current.load()),rec.mp4);
@@ -1069,6 +1075,8 @@ uint32_t videoBadge() {
     return 0x80000000u | (position(raw)<<26) | (transparency(raw)<<19) |
            uint32_t(((now-start)/1000)%360000);
 }
+bool ownMenuVisible() { return menuWatching.load() && menuVisible(nowMs()); }
+bool captureRunning() { return active.load(); }
 bool wantsMenuFrame() { return active.load() && recordsLayer(VideoLayer::Menu); }
 uint32_t menuPacket() {
     const auto now=nowMs();
@@ -1164,12 +1172,15 @@ void menuFrame() {
     }
 }
 bool indicatorRunning() { return dotLive.load() || pending.load(); }
+static constinit std::atomic<uint32_t> menuWakeCount{0};
+uint32_t menuWakeSequence() { return menuWakeCount.load(std::memory_order_relaxed); }
 bool menuKeys(uint32_t held) {
     static bool prev=false;
     const auto mask=launchMask.load();
     const bool down=mask && (held&mask)==mask;
     if(down && !prev) {
         reserveMenu(nowMs()+1000);
+        menuWakeCount.fetch_add(1, std::memory_order_relaxed);
         auto old=session.load();
         if((active || pending) && old!=Session::Tracked)
             session.compare_exchange_strong(old,old==Session::Cold?Session::Suppressed:Session::Cold);

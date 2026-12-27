@@ -1,3 +1,4 @@
+#include "capture_debug.hpp"
 /*
  * applet-mitm - Option A backend. See applet_mitm_dmdbg.hpp.
  *
@@ -87,12 +88,14 @@ namespace ams::mitm::applet {
     bool DmAttach(u64 pid, svc::Handle *out_dbg) {
         const Result ra = svc::DebugActiveProcess(out_dbg, pid);
         if (R_SUCCEEDED(ra)) {
+            ::omnirec::captureDebug.acquired();
             LogLine("dmdbg: direct DebugActiveProcess(pid=%llu) ok",
                     static_cast<unsigned long long>(pid));
             g_app_dbg_pid.store(pid, std::memory_order_relaxed);
             g_app_dbg.store(static_cast<u32>(*out_dbg), std::memory_order_release);
             return true;
         }
+        ::omnirec::captureDebug.failed(ra.GetValue());
         if (ChtService()) {
             std::scoped_lock lk(g_cht_lock);
             bool has = false;
@@ -164,7 +167,7 @@ namespace ams::mitm::applet {
             if (g_app_dbg.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
                 std::scoped_lock lk(g_app_dbg_lock);
             }
-            svc::CloseHandle(dbg);
+            if (R_SUCCEEDED(svc::CloseHandle(dbg))) ::omnirec::captureDebug.released();
         }
     }
 

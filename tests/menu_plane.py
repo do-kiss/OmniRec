@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess,tempfile
 src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
 t=(src/'applet_mitm_overlay.cpp').read_text()
+net=(src/'applet_mitm_net.cpp').read_text()
 def section(a,b,text=t):
     start=text.index(a)
     return text[start:text.index(b,start)]
@@ -14,16 +15,24 @@ code=r'''
 #include <cassert>
 #include <cstdio>
 #include "features.hpp"
+#include "capture_debug.hpp"
+template<class F> struct Exit { F f; ~Exit(){ f(); } };
+struct Guard { template<class F> auto operator+(F f) { return Exit<F>{f}; } };
+#define GUARD_NAME1(x) end_##x
+#define GUARD_NAME(x) GUARD_NAME1(x)
+#define ON_SCOPE_EXIT auto GUARD_NAME(__LINE__)=Guard{}+[&]()
 #include "video_badge.hpp"
 using u8=uint8_t; using u16=uint16_t; using u32=uint32_t; using u64=uint64_t;
 namespace vic {constexpr u32 PIXFMT_A8R8G8B8=1;}
 namespace omnirec {
+bool ownMenuVisible(){return false;}
 bool enabled=true; u8 layers=DefaultLayers; u32 key=0;
 bool recordsLayer(VideoLayer k){return layers&layerBit(k);}
 bool wantsMenuFrame(){return enabled && recordsLayer(VideoLayer::Menu);}
 u32 videoBadge(){return recordsLayer(VideoLayer::Badge)?key:0;}
 }
 namespace os {using SdkMutex=std::mutex;}
+std::atomic<u32> g_tesla_txns{};
 u64 now=1000000000;
 u64 armGetSystemTick(){return now;}
 u64 armTicksToNs(u64 t){return t;}
@@ -31,6 +40,43 @@ void armDCacheFlush(void*,size_t){}
 void LogLine(const char*,...){}
 ''' + section('    struct OverlayPlane','    /* the overlays showing',(src/'applet_mitm_overlay.hpp').read_text()) + section('constinit std::atomic<bool> g_calibrated','alignas(os::ThreadStackAlignment)') + section('constinit u16 g_src_off','        bool FileThere') + section('u32 Fnv(', '        bool IsAllZero') + section('void ConvertTeslaCols','        /* counters for') + section('constinit u32 g_bar_copies','constinit u64 g_work_ns') + section('constinit u32 g_tesla_gen_seen','        void StepTesla') + section('void StepBadge()', '        void OverlayThread') + section('void CloseMenuPlane','    void OverlaySetCalibrated') + section('u32 OverlayPlanes','    void OvlNoteTeslaTransaction') + '''
 alignas(4096) u8 area[AreaNeeded],cache[CachedNeeded],input[TeslaSrcBuf];
+namespace svc {constexpr int InvalidHandle=0;}
+struct Proc {int h; u64 pid;} g_od{},g_tesla{};
+constexpr u64 TeslaProgramId=1;
+u64 process=3;
+alignas(4096) u8 slots[TeslaRegion];
+bool torn=false,fail=false;
+bool Acquire(Proc &p,u64){
+    assert(!g_od.h && !p.h);
+    p.h=1;p.pid=process;omnirec::captureDebug.acquired(true);return true;
+}
+void ReleaseSample(Proc &p){if(p.h){p.h=0;omnirec::captureDebug.released();}}
+u64 FindRegion(int,u64){return 1;}
+bool DbgRead(int h,u8 *dst,u64 src,size_t n){
+    assert(h && src && src-1+n<=sizeof slots);
+    if(fail)return false;
+    std::memcpy(dst,slots+src-1,n);
+    if(torn && n==TeslaSrcBuf)dst[1]^=0xf0;
+    return true;
+}
+''' + section('void StepTeslaStartup(','        void StepTesla(bool enabled)') + '''
+''' + section('void StepTesla(bool enabled)', '            static u64 sampled_tick = 0;') + '''
+    // The regular queueBuffer handler starts here.
+}
+namespace omnirec {
+    enum class Session { Cold, Suppressed, Tracked };
+    std::atomic<Session> session{Session::Tracked};
+    std::atomic<u32> launchMask{5};
+    bool active=true,pending=false;
+    u64 nowMs(){return now/1000000;}
+    void reserveMenu(u64){}
+''' + section('static constinit std::atomic<uint32_t> menuWakeCount', 'uint32_t captureMapping(',net) + '''
+}
+bool wasRecording=false;
+u32 wakeSeen=0;
+void pollWake(bool recording){
+''' + section('                    const u32 wake = ::omnirec::menuWakeSequence();','                    if (!g_area_up.load') + '''
+}
 int main(){
     g_area=area;g_cached=cache;g_area_dev=1;g_area_up=true;g_calibrated=true;
 ''' +section('            for (u32 y = 0; y < 8; ++y) {','            g_od.name',t[t.index('void OverlayThread'):])+section('                        u16 *rg =','                    }\n                    const u64 t0 = NowNs();')+'''
@@ -92,6 +138,71 @@ int main(){
         assert(OverlayPlanes(p,3)==other+recordsLayer(VideoLayer::Power));
         g_fs_active=false;
     }
+    layers=DefaultLayers;
+    g_badge_pub=g_bar_pub=g_tesla_pub=0;
+    omnirec::captureDebug.acquired();
+    g_tesla_present_tick=0;
+    g_tesla_txns=812;
+    pollWake(true);
+    assert(g_startup.until>now);
+    auto sample=[&](u8 first,u8 second,bool expected){
+        now+=80000000;
+        slots[1]=first; slots[TeslaSrcBuf+1]=second;
+        StepTesla(true);
+        assert(!g_tesla.h && omnirec::captureDebug.live==1);
+        assert(OverlayPlanes(p,3)==unsigned(expected));
+    };
+    sample(0xf0,0xf0,false); // static content at launch
+    sample(0xf0,0xf0,false);
+    sample(0xf1,0xf0,false); // only one slot changed
+    sample(0xf2,0xf1,true);
+    ++g_tesla_txns; assert(OverlayPlanes(p,3)==1); // no queueBuffer yet
+    now+=120000000; assert(!OverlayPlanes(p,3));
+    sample(0xf3,0xf2,true);
+    sample(0,0xf3,false); // one slot cleared
+    sample(1,2,false); // RGB with no alpha
+    torn=true; sample(0xf4,0xf4,false); torn=false;
+    fail=true; sample(0xf5,0xf5,false); fail=false;
+    sample(0xf6,0xf6,false); // reacquire baseline
+    sample(0xf7,0xf7,true);
+    sample(0xf7,0xf7,false);
+    g_tesla_present_tick=now;
+    StepTesla(true);
+    assert(!g_startup.until && !OverlayPlanes(p,3));
+    pollWake(false);
+    now+=1000000000;
+    pollWake(true); // next recording, same sysmodule and old transactions
+    sample(0xf8,0xf8,false);
+    sample(0xf9,0xf9,true);
+    ++g_tesla_buffers_gen;
+    assert(!OverlayPlanes(p,3));
+    sample(0xfa,0xfa,false);
+    sample(0xfb,0xfb,true);
+    ++process;
+    sample(0xfc,0xfc,false);
+    sample(0xfd,0xfd,true);
+    now+=7000000000ull;
+    const auto count=omnirec::captureDebug.samples.load();
+    sample(0xff,0xff,false);
+    assert(!g_startup.until && omnirec::captureDebug.samples==count);
+    assert(!omnirec::menuKeys(1));
+    pollWake(true); assert(!g_startup.until);
+    assert(omnirec::menuKeys(5));
+    pollWake(true);
+    sample(0xfa,0xfa,false);
+    assert(omnirec::menuKeys(5)); // holding must not restart the window
+    pollWake(true);
+    sample(0xfb,0xfb,true);
+    for(unsigned i=0;i<140;i++) sample(0xf0+(i&1),0xf0+(i&1),true);
+    sample(0,0,false);
+    pollWake(false);
+    layers=0;
+    pollWake(true);
+    assert(!g_startup.until);
+    assert(omnirec::captureDebug.peak==2);
+    puts("Tesla: repeat recording, old transactions, PID and buffers, late key, 11s activity, close and disabled OK");
+    omnirec::captureDebug.released();
+    puts("Tesla startup: stale, single slot, alpha, timeout, handoff, torn, retry and KDebug budget OK");
     puts("64 visibility combinations, three simultaneous layers and six timer positions OK");
     puts("Menu capture: six bands, RGBA conversion, dirty strips, alignment, disable, timeout and close OK");
 }
