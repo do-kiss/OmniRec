@@ -1,18 +1,39 @@
 <p align="center"><img src="overlay/icon.jpg" width="88" alt="OmniRec"></p>
 <h1 align="center">OmniRec</h1>
-<p align="center">Nintendo Switch 全场景录屏，无固定时长限制。<br>长按截图键开始录制，视频直接保存到 SD 卡。</p>
+<p align="center">Nintendo Switch 全场景录屏，无固定时长限制。<br>视频直接保存到 SD 卡，无需电脑或采集卡。</p>
 <p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="https://github.com/do-kiss/OmniRec/releases">下载与更新</a> · <a href="BUILD.md">构建与测试</a> · <a href="https://github.com/do-kiss/OmniRec/issues">反馈问题</a></p>
 
-<p align="center"><a href="assets/readme/demo.gif"><img src="assets/readme/demo.gif" width="720" alt="OmniRec 实机演示，从录制首页切换到录制记录，长按 ZR 并确认删除录像"></a></p>
+<p align="center"><a href="assets/readme/omnirec-record-save.gif"><img src="assets/readme/omnirec-record-save.gif" width="720" alt="红圈标出截图键。长按开始录制，再次长按停止并保存。"></a></p>
 
-OmniRec 是一款运行在 Atmosphère 和 Ultrahand 上的本地录屏插件。长按截图键开始录制，再次长按停止并保存。录制时可以收起菜单，在屏幕角落查看计时，成片默认不显示计时胶囊。全程无需电脑或采集卡。
+在任何界面**长按截图键 1.5 秒**，倒计时结束后开始录制。再次长按即可停止并保存。屏幕角落的计时胶囊默认不会录入视频。
 
-## 第一次录制
+## 安装与首次录制
 
 1. 确认主机已安装 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 [Releases](https://github.com/do-kiss/OmniRec/releases) 查看系统兼容性并下载适配的安装包，将其中的 `atmosphere`、`switch` 和 `config` 合并到 SD 卡根目录。
 2. 启动主机，在 Ultrahand 中打开 **OmniRec**。如果「后台模块」显示关闭，选中后按 **A** 启动。按 **Y** 可单独切换开机自启，安装包默认开启。
-3. 在首页选中「开始录制」，**长按 A 0.8 秒**。默认倒计时 3 秒，等计时开始后就可以收起菜单。快捷键在游戏、HOME 菜单和其他系统界面均可使用。无需打开 OmniRec，直接**长按截图键 1.5 秒**即可开始录制。
-4. 再次长按截图键或首页录制按钮，等到出现「已保存」。在首页按 **→** 查看录制记录。视频保存在 **`sdmc:/OmniRec/`**。
+3. 长按截图键，或在 OmniRec 首页选中「开始录制」并**长按 A 键 0.8 秒**。默认倒计时 3 秒，计时胶囊出现后就开始录制了。
+4. 再次长按截图键，或在首页选中「停止并保存」并长按 A 键。出现「已保存」后，在首页按 **→** 查看录像。视频保存在 `sdmc:/OmniRec/`。
+
+### 取消倒计时
+
+倒计时期间，松开截图键后**再次长按**。按住 0.5 秒后倒计时会暂停。继续按满设定时长即可取消，提前松开则继续倒数。
+
+<p align="center"><a href="assets/readme/omnirec-countdown-cancel.gif"><img src="assets/readme/omnirec-countdown-cancel.gif" width="720" alt="倒计时期间再次长按红圈标出的截图键，画面中央显示已取消。"></a></p>
+
+## 截图键与快捷键
+
+| 默认操作 | 效果 |
+| --- | --- |
+| 单击截图键 | 保存系统截图 |
+| 双击截图键 | 保存系统回放，需要游戏支持 |
+| 长按截图键 1.5 秒 | 开始录制，或停止并保存 |
+| 倒计时中再次长按截图键 | 取消录制 |
+
+在「录制设置 → 快捷键」中可改用组合键，或将长按时长调到最左端关闭快捷键。选用截图键时，保存回放可设为双击、三击或禁用。连击间隔默认 **180 ms**，可在 100–400 ms 之间调整。间隔越长，单击截图的等待时间也越长。
+
+<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="快捷键设置，长按触发时长为 1.5 秒，双击间隔为 180 毫秒"></a></p>
+
+> **卸载前请先恢复截图键。** 使用截图键作为快捷键时，后台会临时把系统按键映射设为“无效”，再由 OmniRec 识别按键。若系统提示按键分配改变，继续使用时请保留当前映射。卸载前请连接手柄，改用组合键或关闭后台模块，确认截图键已恢复后再移除插件。
 
 ## 决定哪些内容入镜
 
@@ -30,21 +51,6 @@ OmniRec 是一款运行在 Atmosphère 和 Ultrahand 上的本地录屏插件。
 要调整自己看到的提示，打开「录制设置 → 录制状态提示」。倒计时可设为 1–5 秒或关闭。胶囊可放在顶部或底部的左、中、右六个位置，也可关闭。两者的透明度单独设置。倒计时期间收起菜单，屏幕上的悬浮提示会接着倒数。
 
 <p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="倒计时、胶囊位置及两项透明度设置"></a></p>
-
-## 截图键与快捷键
-
-<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="快捷键设置，长按触发时长为 1.5 秒，双击间隔为 180 毫秒"></a></p>
-
-| 默认操作 | 效果 |
-| --- | --- |
-| 单击截图键 | 保存系统截图 |
-| 双击截图键 | 保存系统回放，需要游戏支持 |
-| 长按截图键 1.5 秒 | 开始录制，或停止并保存 |
-| 倒计时中松开后再次长按 | 按住 0.5 秒后暂停倒计时。继续按满触发时长即取消，提前松开则继续倒数 |
-
-在「录制设置 → 快捷键」中可改用组合键，或将长按时长调到最左端关闭快捷键。选用截图键时，保存回放可设为双击、三击或禁用。连击间隔默认 **180 ms**，可在 100–400 ms 之间调整。间隔越长，单击截图的等待时间也越长。
-
-> **卸载前请先恢复截图键。** 使用截图键作为快捷键时，后台会临时把系统按键映射设为“无效”，再由 OmniRec 识别按键。若系统提示按键分配改变，继续使用时请保留当前映射。卸载前请连接手柄，改用组合键或关闭后台模块，确认截图键已恢复后再移除插件。
 
 ## 画质、格式与文件名
 
@@ -68,6 +74,8 @@ OmniRec 是一款运行在 Atmosphère 和 Ultrahand 上的本地录屏插件。
 | **A** | 查看起止时间、时长、大小及各分段文件 |
 | **长按 ZR 0.8 秒** | 将选中的录像移向垃圾桶。确认前松开 ZR 即取消 |
 | **保持 ZR，按 A** | 永久删除整条录像，包括所有分段 |
+
+<p align="center"><a href="assets/readme/demo.gif"><img src="assets/readme/demo.gif" width="720" alt="OmniRec 实机演示，从录制首页切换到录制记录，长按 ZR 并确认删除录像"></a></p>
 
 ## 文件位置与排查
 
