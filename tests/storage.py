@@ -1,8 +1,8 @@
 """Run the production Storage path using file-backed substitutes for Switch FS/clock."""
 from pathlib import Path
 import tempfile,subprocess
-src=Path("../stratosphere/sys-omnirec/source").resolve()
-s=(src/"applet_mitm_net.cpp").read_text()
+src=Path("../sysmodules/sys-omnirec/source").resolve()
+s=(src/"recording_output.cpp").read_text()
 body=s[s.index("struct Storage {"):s.index("    static omnirec::dates::Stamp clockNow()")]
 body+="""
     static omnirec::dates::Stamp clockNow(){
@@ -334,5 +334,5 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     Path(tmp,"storage.cpp").write_text(stub+body+check)
-    subprocess.run(["c++","-std=c++20","-I"+str(src),"storage.cpp","-o","check"],cwd=tmp,check=True)
+    subprocess.run(["c++","-std=c++20","-I",Path(__file__).resolve().parents[1]/'common',"-I"+str(src),"storage.cpp","-o","check"],cwd=tmp,check=True)
     subprocess.run(["./check"],cwd=tmp,check=True,timeout=20)

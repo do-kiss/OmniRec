@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
-launcher=(root/'launcher/source/launcher.c').read_text()
+launcher=(root/'sysmodules/omnirec-launch/source/launcher.c').read_text()
 with tempfile.TemporaryDirectory() as d:
     f=Path(d)/'conflict.cpp'
     f.write_text('''
@@ -47,6 +47,6 @@ int main(){
     }
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-iquote',root,f,'-o',f.with_suffix('')],check=True)
+    subprocess.run(['c++','-std=c++20','-iquote',root/'common',f,'-o',f.with_suffix('')],check=True)
     subprocess.run([f.with_suffix('')],check=True)
 print('Frame Tap boot entries, disabled installs, stale flags, process and service conflicts OK')

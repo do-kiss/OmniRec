@@ -1,9 +1,9 @@
 """Exercise the real capture controller against simulated HID service calls."""
 from pathlib import Path
 import subprocess, tempfile
-source=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source/capture_button.hpp'
+source=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source/capture_button.hpp'
 body=source.read_text()
-early=(source.parents[3]/'launcher/source/early.cpp').read_text()
+early=(source.parents[3]/'sysmodules/omnirec-launch/source/early.cpp').read_text()
 boot=early[early.index('constinit MappingOwnership bootOwner'):early.index('void serve(void *)')]
 boot+=early[early.index('extern "C" void PrepareBootMapping'):early.index('extern "C" void MappingCounts')]
 with tempfile.TemporaryDirectory() as d:
@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as d:
     (Path(d)/'boot_mapping.inc').write_text(Path(__file__).with_name('boot_mapping.inc').read_text())
     cpp=Path(d)/'capture.cpp'
     cpp.write_text('''
-#include "../../../mapping_result.h"
+#include "mapping_result.h"
 #include <mutex>
 #include <atomic>
 #include <functional>
@@ -304,6 +304,6 @@ int main(){
     assert(!users && !buffers && !sys && files.empty());
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I',source.parent,cpp,'-o',Path(d)/'test'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',source.parent,cpp,'-o',Path(d)/'test'],check=True)
     subprocess.run([Path(d)/'test'],check=True)
 print('Capture: refresh contention, cache invalidation, cold boot ownership and handoff, concurrent HOME replay query, single, double, triple, 100/150/180/400 ms boundaries, disabled replay, long holds, release retry, mapping, raw input, hotplug, user edits, write/readback failures, rollback and restart recovery OK')

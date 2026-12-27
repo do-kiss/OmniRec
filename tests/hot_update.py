@@ -3,7 +3,7 @@ from pathlib import Path
 import os,tempfile,shutil,subprocess
 root=Path(__file__).resolve().parents[1]
 overlay=root/'overlay/source'
-src=root/'stratosphere/sys-omnirec/source'
+src=root/'sysmodules/sys-omnirec/source'
 version=(root/'VERSION').read_text().strip()
 main=(overlay/'main.cpp').read_text()
 body=main[main.index('    void updateRuntime()'):main.index('    static u64 clockMs()')]
@@ -100,11 +100,11 @@ int main(int argc,char** argv) {
 }
 ''')
     exe=d/'update'
-    subprocess.run(['c++','-std=c++20','-I',src,'-I',overlay,test,'-o',exe],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,'-I',overlay,test,'-o',exe],check=True)
     def run(*args):subprocess.run([exe,*args],cwd=d,check=True)
     paths=['420000000524543'+suffix for suffix in 'ABC']
-    built=[root/'stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp',
-           root/'donor/omnirec-donor.nsp',root/'launcher/omnirec-launch.nsp']
+    built=[root/'sysmodules/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp',
+           root/'sysmodules/omnirec-donor/omnirec-donor.nsp',root/'sysmodules/omnirec-launch/omnirec-launch.nsp']
     for tid,source in zip(paths,built):
         p=d/'sdmc:/atmosphere/contents'/tid/'exefs.nsp'
         p.parent.mkdir(parents=True)

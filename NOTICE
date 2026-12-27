@@ -4,7 +4,8 @@ GNU General Public License version 2. See LICENSE.
 
 OmniRec adapts the capture core, memory donor and libstratosphere patches of
 switch-frame-tap by Tomas Uribe. The upstream tier4/applet-mitm paths below
-correspond to stratosphere/sys-omnirec in this tree. Modifications include
+refer to the original filenames. The adapted core is in sysmodules/sys-omnirec
+and the library patch is in tools/patch_libstrat.py. Modifications include
 local recording, media muxing, service lifecycle, IPC and overlay integration.
 https://github.com/TomasUribe/switch-frame-tap/tree/11501c847e58c86b729b37c6e7f7c3be77898d5a
 

@@ -2,7 +2,7 @@ from pathlib import Path
 import av, re, subprocess, tempfile
 from sample_frames import scene
 with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(["c++","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","gap.cpp","-o",tmp+"/check"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","gap.cpp","-o",tmp+"/check"],check=True)
     data=b"".join(scene(v) for v in (32,160,32))
     for ext in ("mkv","mp4"):
         subprocess.run([tmp+"/check"]+(["mp4"] if ext=="mp4" else []),input=data,cwd=tmp,check=True)

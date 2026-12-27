@@ -2,16 +2,16 @@ import av, re, struct, subprocess, tempfile
 from sample_frames import scene
 
 with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(["c++","-O2","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test_config.cpp","-o",tmp+"/config"],check=True)
+    subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_config.cpp","-o",tmp+"/config"],check=True)
     subprocess.run([tmp+"/config"],cwd=tmp,check=True)
-    subprocess.run(["c++","-O2","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test_locale.cpp","-o",tmp+"/locale"],check=True)
+    subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_locale.cpp","-o",tmp+"/locale"],check=True)
     subprocess.run([tmp+"/locale"],check=True)
-    subprocess.run(["c++","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test.cpp","-o",tmp+"/check"],check=True)
-    subprocess.run(["c++","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test_names.cpp","-o",tmp+"/names"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test.cpp","-o",tmp+"/check"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_names.cpp","-o",tmp+"/names"],check=True)
     subprocess.run([tmp+"/names"],check=True)
     data=b"".join(scene(v) for v in (32,160,32))
     subprocess.run([tmp+"/check"],input=data,cwd=tmp,check=True)
-    subprocess.run(["c++","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test_history.cpp","-o",tmp+"/history"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_history.cpp","-o",tmp+"/history"],check=True)
     subprocess.run([tmp+"/history",tmp+"/0.mkv"],check=True)
     with av.open(f"{tmp}/0.mkv") as container:
         tags={k.upper():v for k,v in container.metadata.items()}
@@ -86,7 +86,7 @@ trace=Path("trace")
 if not (trace/"nvp-index.bin").exists():
     print("Skipping optional M85 hardware replay (no tests/trace fixture)")
     raise SystemExit(0)
-hdr=(root/"stratosphere/sys-omnirec/source/nvenc_grc_hdrs.h").read_text()
+hdr=(root/"sysmodules/sys-omnirec/source/nvenc_grc_hdrs.h").read_text()
 prefix=bytes(int(x,16) for x in re.findall(r"0x([0-9a-fA-F]{2})",hdr))
 raw=b"".join(p.read_bytes() for p in sorted(trace.glob("nvp-stream-*.bin")))
 count,*lengths=struct.unpack("<31I",(trace/"nvp-index.bin").read_bytes())
@@ -98,7 +98,7 @@ for n in lengths:
     stream.extend(struct.pack("<I",len(au))+au)
     pos+=n
 with tempfile.TemporaryDirectory() as tmp:
-    subprocess.run(["c++","-std=c++20","-I../stratosphere/sys-omnirec/source","-I../overlay/source","test.cpp","-o",tmp+"/check"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test.cpp","-o",tmp+"/check"],check=True)
     subprocess.run([tmp+"/check"],input=stream*12,cwd=tmp,check=True)
     with av.open(f"{tmp}/0.mkv") as container:
         frames=list(container.decode(video=0))

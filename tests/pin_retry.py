@@ -1,8 +1,8 @@
 """Exercise the production frame acquisition path against scripted driver replies."""
 from pathlib import Path
 import tempfile,subprocess
-src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
-nv=(src/'applet_mitm_nv.cpp').read_text()
+src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
+nv=(src/'video_capture.cpp').read_text()
 members=nv[nv.index('            bool ip_ready'):nv.index('            NvfCtx x =',nv.index('            bool ip_ready'))]
 pin=nv[nv.index('            u32 InPlaceId('):nv.index('            bool copyLoan=')]
 test=r'''
@@ -83,6 +83,6 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     f=Path(tmp)/'test.cpp'
     f.write_text(test)
-    subprocess.run(['c++','-std=c++20','-I',src,f,'-o',tmp+'/test'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',src,f,'-o',tmp+'/test'],check=True)
     subprocess.run([tmp+'/test'],check=True)
 print('VIC pin: zero, overflow, rejected handle, backoff, recovery, cleanup and HOME fallback OK')

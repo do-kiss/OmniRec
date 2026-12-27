@@ -1,8 +1,8 @@
 """Run the controller's real menu, timing, HUD packet and acknowledgment code."""
 from pathlib import Path
 import tempfile, subprocess
-src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
-text=(src/'applet_mitm_net.cpp').read_text()
+src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
+text=(src/'recording_output.cpp').read_text()
 overlay=(src.parents[2]/'overlay/source/main.cpp').read_text()
 heartbeat=overlay[overlay.index('static u64 saveStart='):overlay.index('static void drawSave(')]
 def excerpt(start,end):
@@ -257,6 +257,6 @@ int main(){
 }
 ''')
     exe=Path(d)/'controller'
-    subprocess.run(['c++','-std=c++20','-I',src,test,'-o',exe],check=True)
+    subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',src,test,'-o',exe],check=True)
     subprocess.run([exe],check=True)
 print('500 ms pause, A and shortcut resume/cancel, overlap, expiry, late holds, HUD handoff, capsule, saving, retry, success acknowledgment and exit OK')

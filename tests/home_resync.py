@@ -1,7 +1,7 @@
 """Run the HOME post-wait frame selection with scripted present/fence states."""
 from pathlib import Path
 import tempfile,subprocess
-src=(Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source/applet_mitm_nv.cpp').read_text()
+src=(Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source/video_capture.cpp').read_text()
 start=src.index('                        // The compositor may have advanced')
 body=src[start:src.index('                        ++pick_waited;',start)]
 test=r'''

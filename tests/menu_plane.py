@@ -1,9 +1,9 @@
 """Exercise the actual VIC menu conversion, lifetime and placement without a Switch."""
 from pathlib import Path
 import subprocess,tempfile
-src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
-t=(src/'applet_mitm_overlay.cpp').read_text()
-net=(src/'applet_mitm_net.cpp').read_text()
+src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
+t=(src/'overlay_capture.cpp').read_text()
+net=(src/'recording_output.cpp').read_text()
 def section(a,b,text=t):
     start=text.index(a)
     return text[start:text.index(b,start)]
@@ -16,7 +16,7 @@ code=r'''
 #include <cstdio>
 #include "features.hpp"
 #include "capture_debug.hpp"
-#include "applet_mitm_teslageo.hpp"
+#include "tesla_geometry.hpp"
 namespace teslageo=ams::mitm::applet::teslageo;
 using s32=int32_t;
 template<class F> struct Exit { F f; ~Exit(){ f(); } };
@@ -41,7 +41,7 @@ u64 armGetSystemTick(){return now;}
 u64 armTicksToNs(u64 t){return t;}
 void armDCacheFlush(void*,size_t){}
 void LogLine(const char*,...){}
-''' + section('    struct OverlayPlane','    /* the overlays showing',(src/'applet_mitm_overlay.hpp').read_text()) + section('constinit std::atomic<bool> g_calibrated','alignas(os::ThreadStackAlignment)') + section('constinit u16 g_src_off','        bool FileThere') + section('u32 Fnv(', '        /* an attached overlay process') + section('void ConvertTeslaCols','        /* counters for') + section('constinit u32 g_bar_copies','constinit u64 g_work_ns') + section('constinit u32 g_tesla_gen_seen','        void StepTesla') + section('void StepBadge()', '        void OverlayThread') + section('void CloseMenuPlane','    void OverlaySetCalibrated') + section('u32 OverlayPlanes','    void OvlNoteTeslaTransaction') + '''
+''' + section('    struct OverlayPlane','    /* the overlays showing',(src/'overlay_capture.hpp').read_text()) + section('constinit std::atomic<bool> g_calibrated','alignas(os::ThreadStackAlignment)') + section('constinit u16 g_src_off','        bool FileThere') + section('u32 Fnv(', '        /* an attached overlay process') + section('void ConvertTeslaCols','        /* counters for') + section('constinit u32 g_bar_copies','constinit u64 g_work_ns') + section('constinit u32 g_tesla_gen_seen','        void StepTesla') + section('void StepBadge()', '        void OverlayThread') + section('void CloseMenuPlane','    void OverlaySetCalibrated') + section('u32 OverlayPlanes','    void OvlNoteTeslaTransaction') + '''
 alignas(4096) u8 area[AreaNeeded],cache[CachedNeeded],input[TeslaSrcBuf];
 namespace svc {constexpr int InvalidHandle=0;}
 struct Proc {int h; u64 pid,base;} g_od{},g_tesla{};
@@ -259,5 +259,5 @@ int main(){
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'plane.cpp'
     path.write_text(code)
-    subprocess.run(['c++','-O2','-std=c++20','-I',src,path,'-o',path.with_suffix('')],check=True)
+    subprocess.run(['c++','-O2','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',src,path,'-o',path.with_suffix('')],check=True)
     subprocess.run([path.with_suffix('')],check=True)

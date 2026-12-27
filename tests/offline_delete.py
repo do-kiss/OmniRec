@@ -96,6 +96,6 @@ int main(){
     assert(fs::file_size("current.mkv")==23);
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I',src,'-I',root/'stratosphere/sys-omnirec/source',test,'-o',path/'offline'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,'-I',root/'sysmodules/sys-omnirec/source',test,'-o',path/'offline'],check=True)
     subprocess.run([path/'offline'],cwd=temp,check=True)
 print('Active writer protection, deletion during capture, offline split deletion, idle single deletion, busy, unknown state and changed files OK')

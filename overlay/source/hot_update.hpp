@@ -28,7 +28,7 @@ inline bool supportsReload(const char* live) {
     return v>=version("0.9.23") && v<target && v>>8==target>>8;
 }
 
-// Validate the three packages produced by package.py before taking a working
+// Validate the three packages produced by tools/package.py before taking a working
 // recorder offline. toolbox.json is a display label, not a runtime handshake.
 inline bool matches(const char* path,uint64_t tid) {
     FILE* file=fopen(path,"rb");

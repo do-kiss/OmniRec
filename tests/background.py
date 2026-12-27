@@ -2,12 +2,12 @@
 from pathlib import Path
 import subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
-src=root/'stratosphere/sys-omnirec/source'
+src=root/'sysmodules/sys-omnirec/source'
 overlay=root/'overlay/source'
-code=(src/'applet_mitm_net.cpp').read_text()
+code=(src/'recording_output.cpp').read_text()
 switch=code[code.index('static bool backgroundBusy()'):code.index('uint32_t configure(')]
 switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
-service=(src/'applet_mitm_service.hpp').read_text().split('class ViManagerRootMitm :')[1]
+service=(src/'service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
 main=(overlay/'main.cpp').read_text()
 launch=main[main.index('void switchBackground('):main.index('omnirec::Info info{};',main.index('void switchBackground('))]
@@ -174,6 +174,6 @@ int main(){
     assert(flipBoot()==BootState::Error && fs::is_directory(LAUNCH_FLAG));
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I',src,'-I',overlay,test,'-o',Path(td)/'check'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,'-I',overlay,test,'-o',Path(td)/'check'],check=True)
     subprocess.run([Path(td)/'check'],cwd=td,check=True)
 print('Menu VI bypass, expiry, game capture, independent A/Y, all four states, busy locks, flag persistence and SD errors OK')

@@ -2,15 +2,15 @@
 from pathlib import Path
 import subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
-src=root/'stratosphere/sys-omnirec/source'
-b=(root/'donor/source/main.c').read_text()
-a=(src/'applet_mitm_donor.cpp').read_text()
+src=root/'sysmodules/sys-omnirec/source'
+b=(root/'sysmodules/omnirec-donor/source/main.c').read_text()
+a=(src/'memory_donor.cpp').read_text()
 session=b[b.index('static int session('):b.index('int main(void)')]
 accept=a[a.index('    u32 DonorRequest()'):a.index('    void DonorAcceptNv(')]
 failed=a[a.index('    void DonorFailed('):a.index('    bool DonorIdle()')]
-ctrl=(src/'applet_mitm_control.cpp').read_text()
+ctrl=(src/'control.cpp').read_text()
 receiver=ctrl[ctrl.index('                Result Donate2('):ctrl.index('                Result DonateFailed(')]
-assert 'Donate2, (OmniLoan loan,' in (src/'applet_mitm_control.hpp').read_text()
+assert 'Donate2, (OmniLoan loan,' in (src/'control.hpp').read_text()
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)
     client=path/'client.c'
@@ -27,7 +27,7 @@ void buildLoan(void *dst,u32 request,u64 size) {
     memcpy(dst,&in,sizeof in);
 }
 ''')
-    subprocess.run(['cc','-std=c11','-I',src,'-c',client,'-o',path/'client.o'],check=True)
+    subprocess.run(['cc','-std=c11','-I',root/'common','-I',src,'-c',client,'-o',path/'client.o'],check=True)
     f=path/'session.cpp'
     f.write_text(r'''
 #include <cassert>
@@ -139,6 +139,6 @@ int main(){
     assert(g_state==2 && g_fail_rc==42 && loanRequest==1);
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I',src,f,path/'client.o','-o',path/'test'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,f,path/'client.o','-o',path/'test'],check=True)
     subprocess.run([path/'test'],timeout=4,check=True)
 print('Managed session: C to C++ wire format, six loan sizes, 100 toggles, SM release before lending, reconnect before activation, two loans per session, late replies, failure, conflict and core exit OK')

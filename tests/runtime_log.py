@@ -1,8 +1,8 @@
 """Run the production logger with a fake Switch clock and exclusive SD creation."""
 from pathlib import Path
 import subprocess,tempfile
-src=Path(__file__).resolve().parents[1]/"stratosphere/sys-omnirec/source"
-text=(src/"applet_mitm_log.cpp").read_text()
+src=Path(__file__).resolve().parents[1]/"sysmodules/sys-omnirec/source"
+text=(src/"logger.cpp").read_text()
 body=text[text.index("        constexpr char LogDir"):text.index("        Clock readClock()")]
 body+='''
         Clock readClock(){
@@ -96,6 +96,6 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     cpp=Path(d)/"sessions.cpp"
     cpp.write_text(stub+body+test)
-    subprocess.run(["c++","-std=c++20","-I",str(src),str(cpp),"-o",d+"/test"],check=True)
+    subprocess.run(["c++","-std=c++20","-I",Path(__file__).resolve().parents[1]/'common',"-I",str(src),str(cpp),"-o",d+"/test"],check=True)
     subprocess.run([d+"/test"],check=True)
 print("Log: default off, local time, midnight, flush, resume, immutable history and same-second restart OK")

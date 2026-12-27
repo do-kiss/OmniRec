@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess, tempfile
 
 root=Path(__file__).resolve().parents[1]
-src=root/'launcher/source'
+src=root/'sysmodules/omnirec-launch/source'
 header=(src/'mapping_probe.hpp').read_text()
 body=header[header.index('namespace ams::mitm::applet'):header.index('    static_assert')]
 with tempfile.TemporaryDirectory() as tmp:
@@ -69,6 +69,6 @@ int main(){
     Probe::report();
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-iquote',root,cpp,'-o',Path(tmp)/'probe'],check=True)
+    subprocess.run(['c++','-std=c++20','-iquote',root/'common',cpp,'-o',Path(tmp)/'probe'],check=True)
     subprocess.run([Path(tmp)/'probe'],check=True)
 print('HOME 1271 Capture-only override, 1272 pass-through and shutdown OK')

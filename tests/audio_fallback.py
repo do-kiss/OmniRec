@@ -2,9 +2,9 @@
 from pathlib import Path
 import subprocess, tempfile
 
-src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
-audio=(src/'applet_mitm_audio.cpp').read_text()
-net=(src/'applet_mitm_net.cpp').read_text()
+src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
+audio=(src/'audio.cpp').read_text()
+net=(src/'recording_output.cpp').read_text()
 with tempfile.TemporaryDirectory() as tmp:
     test=Path(tmp)/'audio.cpp'
     test.write_text(r'''
@@ -119,5 +119,5 @@ int main(){
     puts("Audio: cold start, warm-up, cancel, native recovery, retry and HOME handoff OK");
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I'+str(src),str(test),'-o',tmp+'/check'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I'+str(src),str(test),'-o',tmp+'/check'],check=True)
     subprocess.run([tmp+'/check'],check=True,timeout=5)

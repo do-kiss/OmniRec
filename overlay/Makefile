@@ -44,12 +44,12 @@ APP_AUTHOR := dokiss
 APP_VERSION := 0.9.83
 TARGET := OmniRec
 BUILD		:= build
-SOURCES		:= source common
-INCLUDES	:= source common include ../stratosphere/sys-omnirec/source
+SOURCES		:= source
+INCLUDES	:= source ../common
 ICON := icon.jpg
 
 # This location should reflect where you place the libultrahand directory (lib can vary between projects).
-include ${TOPDIR}/lib/libultrahand/ultrahand.mk
+include ${TOPDIR}/../deps/libultrahand/ultrahand.mk
 
 
 #---------------------------------------------------------------------------------
@@ -262,7 +262,7 @@ dist: all
 else
 .PHONY: all
 
-VPATH := ../source ../lib/libultrahand/common ../lib/libultrahand/libultra/source ../lib/libultrahand/libtesla/source
+VPATH := ../source ../../deps/libultrahand/common ../../deps/libultrahand/libultra/source ../../deps/libultrahand/libtesla/source
 DEPENDS := $(OFILES:.o=.d)
 
 #---------------------------------------------------------------------------------
@@ -271,7 +271,7 @@ DEPENDS := $(OFILES:.o=.d)
 all : $(OUTPUT).ovl
 
 $(OUTPUT).ovl: $(OUTPUT).elf $(OUTPUT).nacp $(APP_ICON)
-	@python3 ../authors.py $(OUTPUT).nacp
+	@python3 ../../tools/authors.py $(OUTPUT).nacp
 	@elf2nro $< $@ $(NROFLAGS)
 	@echo "built ... $(notdir $(OUTPUT).ovl)"
 	@printf 'ULTR' >> $@

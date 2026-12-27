@@ -2,7 +2,7 @@
 #include <exception_wrap.hpp>
 #include <tesla.hpp>
 #include "control.h"
-#include "../../capture_owner.h"
+#include "capture_owner.h"
 #include "omni_version.h"
 #include "hot_update.hpp"
 #include "menu.hpp"

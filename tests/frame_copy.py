@@ -1,7 +1,7 @@
 """Check production ReadSlot ranges, cache maintenance and early retry."""
 from pathlib import Path
 import tempfile,subprocess
-nv=(Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source/applet_mitm_nv.cpp').read_text()
+nv=(Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source/video_capture.cpp').read_text()
 code=nv[nv.index('            bool copyLoan='):nv.index('            /* after the first full capture: handheld')]
 test=r'''
 #include <cassert>

@@ -1,9 +1,9 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-ams=${AMS_TREE:-ams123}
+ams=${AMS_TREE:-deps/Atmosphere}
 : "${DEVKITPRO:?Set DEVKITPRO to your devkitPro installation}"
-if [ ! -e "$ams/.git" ] || [ ! -f overlay/lib/libultrahand/ultrahand.mk ]; then
+if [ ! -e "$ams/.git" ] || [ ! -f deps/libultrahand/ultrahand.mk ]; then
     echo "Missing dependencies. Run git submodule update --init --recursive" >&2
     exit 1
 fi
@@ -38,10 +38,10 @@ p=Path("libraries/config/common.mk")
 p.write_text(p.read_text().replace("git symbolic-ref --short HEAD","git symbolic-ref -q --short HEAD || git describe --tags --always"))
 PYTHON
 fi
-python3 stratosphere/sys-omnirec/patch_libstrat.py .
-make -C stratosphere/sys-omnirec -j6
-make -C launcher -j4
-make -C donor -j4
+python3 tools/patch_libstrat.py .
+make -C sysmodules/sys-omnirec -j6
+make -C sysmodules/omnirec-launch -j4
+make -C sysmodules/omnirec-donor -j4
 unset GIT_DIR GIT_WORK_TREE
 make -C overlay -j5 NPROC=5
-python3 package.py
+python3 tools/package.py

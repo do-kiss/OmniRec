@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "../launcher/source/indicator.h"
+#include "hud/indicator.h"
 static HudPixel pixels[HudWidth*HudHeight];
 static unsigned alpha(int x,int y) { return pixels[pixelIndex(x,y)]>>24; }
 static int extent(int y) {

@@ -2,8 +2,8 @@
 from pathlib import Path
 import subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
-early=(root/'launcher/source/early.cpp').read_text()
-main=(root/'launcher/source/main.c').read_text()
+early=(root/'sysmodules/omnirec-launch/source/early.cpp').read_text()
+main=(root/'sysmodules/omnirec-launch/source/main.c').read_text()
 wake=early[early.index('constexpr u64 RunningCore'):early.index('constinit sf::UnmanagedServiceObject')]
 loop=early[early.index('        bool warm=false;'):early.index('        pmdmntExit();')]
 run=main[main.index('int RunController('):]
@@ -95,6 +95,6 @@ int main(){
     assert(RunController(actual,true)==1 && enables==3);
 }
 ''')
-    subprocess.run(['c++','-std=c++20','-I',root/'stratosphere/sys-omnirec/source',test,'-o',Path(tmp)/'run'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',root/'sysmodules/sys-omnirec/source',test,'-o',Path(tmp)/'run'],check=True)
     subprocess.run([Path(tmp)/'run'],check=True,timeout=5)
 print("Resident launcher: HOME survives core exit, changed and same versions, duplicate wake, IPC mismatch and stale mapping sessions OK")

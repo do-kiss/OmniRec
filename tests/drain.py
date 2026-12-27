@@ -1,8 +1,8 @@
 """Run the real query gates, registration, unload and retry paths with fake Horizon calls."""
 import subprocess,tempfile
 from pathlib import Path
-src=Path(__file__).resolve().parents[1]/'stratosphere/sys-omnirec/source'
-text=(src/'applet_mitm_net.cpp').read_text()
+src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
+text=(src/'recording_output.cpp').read_text()
 body=text[text.index('bool processGone('):text.index('void poll(void *')]
 with tempfile.TemporaryDirectory() as temp:
     path=Path(temp)
@@ -130,6 +130,6 @@ void test(){
 }
 int main(){ams::mitm::applet::test();}
 ''')
-    subprocess.run(['c++','-std=c++20','-I',path,'-I',src,f,'-o',path/'test'],check=True)
+    subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',path,'-I',src,f,'-o',path/'test'],check=True)
     subprocess.run([path/'test'],check=True)
 print('Unload gates, SM fence, pending accepts, shared pools, rapid reopen, PM failures and partial teardown OK')

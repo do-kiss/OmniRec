@@ -1,7 +1,7 @@
 """Run B's early VIC reservation against scripted service replies."""
 from pathlib import Path
 import subprocess,tempfile
-source=(Path(__file__).resolve().parents[1]/'donor/source/main.c').read_text()
+source=(Path(__file__).resolve().parents[1]/'sysmodules/omnirec-donor/source/main.c').read_text()
 code=source[source.index('static Result reserveZero('):source.index('static bool wake(')]
 stub=r'''
 #include <stdbool.h>

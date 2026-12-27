@@ -5,7 +5,7 @@
 #include <new>
 namespace menuCard {
 #define OMNI_MENU_CARD
-#include "../../launcher/source/indicator.h"
+#include "hud/indicator.h"
 #undef OMNI_MENU_CARD
 
 // Reuse the HUD artwork at native pixel resolution. Only the radius of the
