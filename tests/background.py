@@ -28,7 +28,8 @@ using RecordingFile=omnirec::ini::OverlayFile;
 bool logging=false,writing=false;
 bool LogEnable(bool enabled){writing=enabled;return true;}
 void LogSession(bool enabled){LogEnable(enabled);}
-void LogEndSession(){LogEnable(false);}
+void LogBeginDrain(){}
+void logUnloadMemory(const char*){}
 using namespace omnirec;
 std::atomic<uint32_t> settings{Default},countAlpha{20};
 std::atomic<bool> useMp4{false};std::atomic<uint8_t> recordedLayers{DefaultLayers};
@@ -54,7 +55,7 @@ std::mutex mutex;
 std::atomic<bool> active{},pending{},g_tx_net{},keyRequest{true},background{true};
 std::atomic<uint64_t> cancelledAt{};
 std::atomic<unsigned> stopUntil{},menuCommand{},menuUntil{},finishScene{};
-std::atomic<bool> menuSave{};
+std::atomic<bool> menuSave{},dotLive{};
 using u64=uint64_t;
 unsigned clockMs=100,frames=0;
 unsigned nowMs(){return clockMs;}
@@ -80,13 +81,17 @@ bool IsLibraryApplet(u64){return false;}
 bool IsRunningApplication(u64){return false;}
 std::atomic<bool> g_ui_vi_mitm{false},g_ovl_vi_mitm{true};
 bool g_ui_stream_armed=false;
-bool IsOmniMenuOpening(){return openingDisplay();}
+bool TrackLoaderDisplay(){return trackLoaderDisplay();}
 '''+gate+'''
 int main(){
     using namespace omnirec;
     namespace fs=std::filesystem;
     sm::MitmProcessInfo loader{{TeslaProgramId},{},1},game{{0x0100000000010000ull},{},2};
-    assert(!openingDisplay() && ShouldMitm(loader));
+    assert(!openingDisplay() && !ShouldMitm(loader) && ShouldMitm(game));
+    pending=true; assert(ShouldMitm(loader)); pending=false;
+    dotLive=true; assert(ShouldMitm(loader)); dotLive=false;
+    stopUntil=500; assert(ShouldMitm(loader)); stopUntil=0;
+    active=true; assert(ShouldMitm(loader));
     openingMenu(true);
     assert(!ShouldMitm(loader) && ShouldMitm(game));
     assert(openingDisplay() && frames==1);
@@ -96,6 +101,8 @@ int main(){
     assert(!ShouldMitm(loader) && ShouldMitm(game));
     clockMs=1600;
     assert(!openingDisplay() && frames==2 && ShouldMitm(loader));
+    active=false;
+    assert(!ShouldMitm(loader));
     clockMs=100;
     auto version=connectOverlay((uint64_t(0x1234)<<32)|0x8300);
     assert(!std::memcmp(&version,OMNI_VERSION,sizeof OMNI_VERSION));
@@ -112,7 +119,7 @@ int main(){
     recordedLayers=0;
     assert(snapshot().enabled && !snapshot().videoFlags);
     recordedLayers=DefaultLayers;
-    assert(!setBackground(false) && logging && !writing);
+    assert(!setBackground(false) && logging && writing);
     assert(!snapshot().enabled && snapshot().videoFlags==(DefaultLayers<<1));
     assert(!setBackground(true) && writing && snapshot().enabled);
     assert(!configure(ini::LogOff) && !logging && !writing);

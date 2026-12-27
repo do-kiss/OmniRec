@@ -49,7 +49,7 @@ namespace ams::mitm::applet {
     /* Record one setPreallocatedBuffer's NvGraphicBuffer into g_game_surface. */
     /* M87: `slot` is the swapchain slot the parcel names (not a running
      * count), or -1 if it could not be parsed. */
-    void CaptureGameSurface(const NvGraphicBufferRaw *gb, s32 slot);
+    void CaptureGameSurface(const NvGraphicBufferRaw *gb, s32 slot, u64 pid);
 
     /* v0.7.14: the Album / hbmenu (an applet with buffers of its own, like a
      * game's) - its geometry apart, so a suspended game's survives it */
@@ -60,6 +60,7 @@ namespace ams::mitm::applet {
     extern std::atomic<u64> g_applet_target_pid;
     extern std::atomic<u64> g_present_pid;
     /* the process a live session is attached to (0 between sessions) */
+    extern std::atomic<u64> g_small_game_pid;
     extern std::atomic<u64> g_live_pid;
     /* Boot seed of 100D before vi:m saw setPreallocatedBuffer/queueBuffer -
      * Capture must content-sync slots (no present fences yet). Cleared when a

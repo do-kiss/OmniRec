@@ -18,6 +18,7 @@ int fsFileRead(FsFile* f,int,void* p,u64 n,int,u64* got){
     *got=FS::read(f->path.c_str(),p,n);return 0;
 }
 void fsFileClose(FsFile*){}
+void serviceClose(Service*){}
 int smGetService(Service*,const char*){return 0;}
 int serviceDispatchInOut(Service*,int cmd,u64,u32& result){
     assert(cmd==34);result=MappingInactive;return 0;
@@ -55,7 +56,7 @@ void check() {
     dev[2].map.other=1;
     assert(CheckCaptureMapping(2)==MappingOther);
     dev[2].map.other=9;
-    ConnectMappingService();
+    assert(ConnectMappingService());
     assert(!bootHid && sys==sessions && CheckCaptureMapping(2)==MappingInactive);
     files=records;
 }

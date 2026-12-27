@@ -13,6 +13,7 @@ bool recordsLayer(VideoLayer layer);
 uint32_t videoBadge();
 uint64_t hudPacket();
 uint32_t shortcutConfig();
+bool sessionEnabled();
 uint32_t captureMapping(uint64_t pad,bool& cached);
 bool captureHeld(bool shared,bool allowTap,bool& fast);
 void shortcutInput(bool down,bool completed);

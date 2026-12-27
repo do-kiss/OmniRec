@@ -1,5 +1,4 @@
-# OmniRec memory donor - a plain libnx sysmodule (.nsp), no boot2 flag:
-# the module launches it through pm:shell while a viewer is connected.
+# B is the externally managed session. Only its transfer heap is temporary.
 .SUFFIXES:
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")

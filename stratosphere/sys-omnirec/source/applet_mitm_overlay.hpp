@@ -18,7 +18,7 @@ namespace ams::mitm::applet {
      * transactions say when it presents, and are never the capture's */
     constexpr u64 TeslaProgramId = UINT64_C(0x420000000007E51A);
     extern std::atomic<bool> g_ovl_vi_mitm;
-    bool IsOmniMenuOpening();
+    bool TrackLoaderDisplay();
     extern std::atomic<u32> g_tesla_txns, g_tesla_presents;
     void OvlNoteTeslaTransaction(u32 code, const void *in, size_t in_size);
 

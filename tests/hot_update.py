@@ -25,8 +25,7 @@ using Result=int;
 constexpr u64 Launcher=0x420000000524543Bull;
 constexpr int CaptureFree=0;
 Result app=MAKERESULT(15,1);
-bool core=true,b=true,c=true,resident=false;
-bool residentLauncher(bool wake){assert(!wake);return resident;}
+bool core=true,b=true,c=true;
 int pmdmntGetApplicationProcessId(u64*){return app;}
 bool processAbsent(u64 id){return id==Launcher?!b:!c;}
 bool coreAbsent(){return !core;}
@@ -37,13 +36,13 @@ struct Menu {
     bool previous=true,online=true,restartAfterExit=false,absent=false,attemptedRestart=false;
     bool requestPending=false,saveStart=false,updateError=false,packagesReady=false;
     int conflict=0,stops=0,starts=0;
-    u64 nextPackageCheck=0,releaseSince=0,connectingSince=0,time=50;
-    std::string updateStatus,liveVersion="0.9.27",moduleName;
+    u64 nextPackageCheck=0,connectingSince=0,time=50;
+    std::string updateStatus,liveVersion="0.9.65",moduleName;
     omnirec::Info info{};
     u64 clockMs(){return time;}
     void notice(const char*){updateError=true;}
     void switchBackground(bool on,bool upgrade=false){
-        if(on){assert(coreAbsent() && (!b || resident) && !c);++starts;}
+        if(on){assert(coreAbsent() && !b);++starts;}
         else {++stops;info.enabled=false;restartAfterExit=upgrade;}
     }
 '''+body+'''
@@ -51,7 +50,7 @@ struct Menu {
 int main(int argc,char** argv) {
     using namespace omnirec::update;
     assert(supportsReload("0.9.27") && supportsReload("0.9.23"));
-    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.65") &&
+    assert(!supportsReload(OMNI_VERSION) && !supportsReload("0.9.76") &&
            !supportsReload("0.9.2x") && !supportsReload("0.9.22"));
     Menu m;
     m.info.enabled=1;
@@ -75,8 +74,8 @@ int main(int argc,char** argv) {
     m.online=m.previous=false;m.absent=true;
     m.updateRuntime();assert(!m.starts);
     core=false;m.updateRuntime();assert(!m.starts);
-    b=false;m.updateRuntime();assert(!m.starts);
-    c=false;m.updateRuntime();m.updateRuntime();
+    b=false;m.updateRuntime();assert(m.starts==1 && c);
+    m.updateRuntime();m.updateRuntime();
     assert(m.starts==1 && m.stops==1 && !m.restartAfterExit);
     b=true;
     Menu missing;missing.liveVersion="0.9.63";
@@ -84,7 +83,7 @@ int main(int argc,char** argv) {
     missing.info.active=1;missing.updateRuntime();
     assert(missing.info.enabled && !missing.stops);
     missing.info={};std::strcpy(missing.info.status,"Ready");missing.updateRuntime();
-    assert(missing.stops==1 && missing.restartAfterExit);
+    assert(!missing.stops && !missing.restartAfterExit && missing.updateError);
     Menu parked;parked.liveVersion="0.9.63";
     std::strcpy(parked.info.status,"Module off");parked.updateRuntime();
     assert(!parked.info.enabled && !parked.stops && !parked.starts);
@@ -93,7 +92,7 @@ int main(int argc,char** argv) {
     assert(legacy.updateError && !legacy.starts && !legacy.stops);
     Menu warm;warm.previous=false;warm.online=false;warm.restartAfterExit=true;
     warm.absent=true;warm.updateRuntime();assert(!warm.starts);
-    resident=true;warm.updateRuntime();warm.updateRuntime();
+    b=false;warm.updateRuntime();warm.updateRuntime();
     assert(warm.starts==1 && !warm.restartAfterExit);
     Menu disabled;disabled.updateRuntime();assert(!disabled.starts && !disabled.stops);
     Menu blocked;blocked.restartAfterExit=true;blocked.previous=false;blocked.absent=true;
@@ -105,7 +104,7 @@ int main(int argc,char** argv) {
     def run(*args):subprocess.run([exe,*args],cwd=d,check=True)
     paths=['420000000524543'+suffix for suffix in 'ABC']
     built=[root/'stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp',
-           root/'launcher/omnirec-launch.nsp',root/'donor/omnirec-donor.nsp']
+           root/'donor/omnirec-donor.nsp',root/'launcher/omnirec-launch.nsp']
     for tid,source in zip(paths,built):
         p=d/'sdmc:/atmosphere/contents'/tid/'exefs.nsp'
         p.parent.mkdir(parents=True)
@@ -120,4 +119,4 @@ int main(int argc,char** argv) {
             shutil.copyfile(old,p);run('mixed')
         p.write_bytes(full)
     run()
-print('Hot update: active/busy/game waits, PM errors, A/B/C exit order, one restart, disabled state, conflicts and incomplete packages OK')
+print('Hot update: active/busy/game waits, PM errors, A/B exit with resident C, one restart, disabled state, conflicts and incomplete packages OK')

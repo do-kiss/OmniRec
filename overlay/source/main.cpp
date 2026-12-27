@@ -5,7 +5,6 @@
 #include "../../capture_owner.h"
 #include "omni_version.h"
 #include "hot_update.hpp"
-#include "launcher_protocol.h"
 #include "menu.hpp"
 #include "hud_language.h"
 #include "history.hpp"
@@ -760,25 +759,6 @@ static bool running(u64 tid) {
     u64 pid=0;
     return R_SUCCEEDED(pmdmntGetProcessId(&pid,tid)) && pid;
 }
-// A zero version probes readiness. A real request includes the exact
-// version expected on the SD card, independently of the resident B build.
-static bool residentLauncher(bool wake) {
-    bool ok=false;
-    tsl::hlp::doWithSmSession([&] {
-        const auto name=smEncodeName(OMNI_LAUNCH_SERVICE);
-        u8 present=0;
-        Service client{};
-        if(R_FAILED(tipcDispatchInOut(smGetServiceSessionTipc(),65100,name,present)) ||
-           !(present&1) || R_FAILED(smGetService(&client,OMNI_LAUNCH_SERVICE))) return;
-        struct { u64 version,abi; } request{0,OMNI_LAUNCH_ABI};
-        static_assert(sizeof(OMNI_VERSION)<=sizeof(request.version));
-        if(wake) memcpy(&request.version,OMNI_VERSION,sizeof(OMNI_VERSION));
-        u32 reply=0;
-        ok=R_SUCCEEDED(serviceDispatchInOut(&client,0,request,reply)) && reply==OMNI_LAUNCH_ABI;
-        serviceClose(&client);
-    });
-    return ok;
-}
 class RecordButton : public AutoRow<Item> {
     omnirec::RecordHold hold;
     bool touching=false;
@@ -860,7 +840,7 @@ class Menu : public tsl::Gui {
     std::string moduleName,liveVersion,updateStatus;
     bool previous=false,restartAfterExit=false,attemptedRestart=false;
     bool updateError=false;
-    u64 nextPackageCheck=0,releaseSince=0;
+    u64 nextPackageCheck=0;
     bool packagesReady=false;
     std::thread launchWorker;
     std::atomic<int> launchResult{0};
@@ -892,8 +872,8 @@ class Menu : public tsl::Gui {
         noticeUntil=armGetSystemTick()+armNsToTicks(2500000000ULL);
     }
     void switchBackground(bool enable,bool upgrade=false) {
-        // The diagnostic launcher can stay connected to HOME while recording is off.
-        if(online && (!enable || (verified && running(Launcher)))) {
+        // All starts go through the same managed B process as ovl-sysmodules.
+        if(online && !enable) {
             u32 raw=enable,rc=0;
             if(R_FAILED(serviceDispatchInOut(&server,25,raw,rc))) {
                 serviceClose(&server);
@@ -915,20 +895,11 @@ class Menu : public tsl::Gui {
                 next=0;
                 return;
             }
-            if(running(Launcher)) {
-                if(!coreAbsent() || !omnirec::update::installed() || !residentLauncher(true)) {
-                    notice(tr("Start failed. Check installation"));
-                } else {
-                    starting=true;
-                    absent=false;
-                    connectingSince=armGetSystemTick();
-                    message.clear();
-                }
-                refreshModule();
-                next=0;
+            if(running(Launcher)) { next=0; return; }
+            if(!running(0x420000000524543CULL)) {
+                notice(tr("Restart Switch to replace the old launcher"));
                 return;
             }
-            // Only B checks HOME readiness and the system memory budget before starting A.
             starting=true;
             absent=false;
             message.clear();
@@ -987,7 +958,7 @@ class Menu : public tsl::Gui {
             }
             serviceClose(&server);
         }
-        absent=coreAbsent() && (processAbsent(Launcher) || residentLauncher(false));
+        absent=coreAbsent() && processAbsent(Launcher);
         if(absent) {
             liveVersion.clear();
             tsl::hlp::doWithSmSession([this] {
@@ -1005,22 +976,18 @@ class Menu : public tsl::Gui {
     void updateRuntime() {
         updateStatus.clear();
         updateError=false;
-        if(!previous && !restartAfterExit) { releaseSince=0; return; }
+        if(!previous && !restartAfterExit) return;
         const auto legacy=omnirec::update::version(liveVersion.c_str());
         // 0.9.63 omitted enabled from snapshots. Its shutdown still sets
         // "Module off" under the same lock, before draining sessions.
         if(previous && online && !restartAfterExit && liveVersion=="0.9.63" &&
            (info.active || (info.status[0] && std::strncmp(info.status,"Module off",sizeof info.status)!=0)))
             info.enabled=1;
-        if(online && !info.enabled && !info.connections &&
-           legacy>=omnirec::update::version("0.9.48") && legacy<omnirec::update::version("0.9.55")) {
-            if(!releaseSince) releaseSince=clockMs();
-            if(clockMs()-releaseSince>=3000 && !processAbsent(Launcher)) {
-                updateStatus=tr("Restart Switch to replace the old launcher");
-                updateError=true;
-                return;
-            }
-        } else releaseSince=0;
+        if(previous && legacy<omnirec::update::version("0.9.65")) {
+            updateStatus=tr("Restart Switch to replace the old launcher");
+            updateError=true;
+            return;
+        }
         const auto now=clockMs();
         if(previous && online && info.enabled && (info.busy || info.active || requestPending || saveStart)) {
             // Keep stop/save usable. Retry only after the old writer is idle.
@@ -1052,8 +1019,7 @@ class Menu : public tsl::Gui {
             tr("Updating module…");
         // Keep polling while the old process forwards outstanding sessions.
         // Never force termination or launch B into a still-registered core.
-        if(!absent || !coreAbsent() || (!processAbsent(Launcher) && !residentLauncher(false)) ||
-           !processAbsent(0x420000000524543CULL)) return;
+        if(!absent || !coreAbsent() || !processAbsent(Launcher)) return;
         restartAfterExit=false;
         if(conflict!=CaptureFree) { updateStatus.clear(); return; }
         if(!omnirec::update::installed()) {
@@ -1298,7 +1264,7 @@ public:
             menuHeartbeat(true);
         }
         if((verified || previous) && !online) {
-            absent=coreAbsent() && (processAbsent(Launcher) || residentLauncher(false));
+            absent=coreAbsent() && processAbsent(Launcher);
             diagnosticError=!starting && !absent && info.enabled;
             diagnostic=starting?tr("Starting module…"):(absent || !info.enabled)?tr("Module off"):tr("Cannot read status");
             verified=previous=false;

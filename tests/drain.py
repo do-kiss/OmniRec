@@ -65,6 +65,9 @@ bool idle=true;
 bool DonorIdle(){return idle;}
 #define LogLine(...) ((void)0)
 void LogWriteHeldNow(){}
+bool ended=false;
+void LogEndSession(){ended=true;}
+void logUnloadMemory(const char*){}
 std::mutex mutex;
 bool active=false, pending=false,background=false,dotLive=false;
 std::atomic<unsigned> menuCommand{},g_tx_net{};
@@ -116,12 +119,12 @@ void test(){
     idle=false;step();idle=true;
     g_tx_net=1;step();g_tx_net=0;
     assert(!drain::committed && !sm::mitm::tries[2]);
-    pmB=0; drain::reconnectable=true;
+    pmC=0; drain::reconnectable=true;
     dotLive=true;step();assert(!drain::committed);
     dotLive=false;step();
     assert(drain::committed && !svc::exited && !sm::unreg);
     step(3100);
-    assert(svc::exited && sm::unreg==2);
+    assert(ended && svc::exited && sm::unreg==2);
     assert(sm::mitm::tries[1]==2 && sm::mitm::tries[2]==1);
 }
 }

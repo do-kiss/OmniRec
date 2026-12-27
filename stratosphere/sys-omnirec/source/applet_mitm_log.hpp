@@ -16,6 +16,8 @@ namespace ams::mitm::applet {
     void LogInit();
     void LogSession(bool enabled);
     bool LogEnable(bool enabled);
+    void LogBeginDrain();
+    void LogPressureCheck();
     void LogEndSession();
     void LogSyncClock();
     extern bool g_release_mode;

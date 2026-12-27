@@ -1,21 +1,13 @@
-/*
- * v0.7.10: streaming memory lent by a helper program (tier4/donor).
- *
- * The browser applets need nearly the whole Applet pool (2210-1024 with any
- * sysmodule resident there), and streaming needs ~42 MB only that pool has.
- * While a viewer is connected, the module launches omnirec-donor (420000000524543C)
- * through pm:shell; it takes the memory in the Applet pool and hands it over
- * as transfer memory (omrec command 10). Terminating the donor gives it back.
- */
+// B lends temporary Applet-pool transfer memory without surrendering its session PID.
 #pragma once
 #include <stratosphere.hpp>
 
 namespace ams::mitm::applet {
 
-    /* Launches the donor and maps its memory; true with the region on success.
+    /* Requests a loan from B and maps its memory; true with the region on success.
      * Blocks up to a few seconds. Not for IPC handler threads. */
     bool DonorObtain(uintptr_t *out_addr, size_t *out_size);
-    /* Unmaps the region and terminates the donor. */
+    /* Unmaps the region and returns the loan. */
     void DonorRelease();
     bool DonorIdle();
     bool DonorActive();
@@ -47,22 +39,21 @@ namespace ams::mitm::applet {
     /* exp/detach-on-home: game stopped presenting (HOME / SwitchU). Force the
      * stream to give the donor's memory back immediately and hold engine
      * re-setup for a few seconds so Album is not racing a 42 MB remount. */
-    void PrepareForHomeMenu();
+    void PrepareForHomeMenu(bool albumExit=false);
     /* v0.7.16: a web applet (browser, eShop, manuals, OfflineWeb) is running */
     bool WebAppletOpen();
     bool AppletHoldActive();
+    bool AlbumHoldPending();
     /* Present stall alone is not HOME (loads pause queueBuffer too). Detach when
      * HOME was pressed (stall >= 50 ms), or stall >= probe_ms with Album /
      * applet confirm, or stall >= fallback_ms. out_reason may be null. */
     bool HomeDetachShouldFire(u64 stall_age_ms, u32 probe_ms, u32 fallback_ms, const char **out_reason);
 
-    /* omrec commands 10 / 11, from the donor */
-    void DonorAccept(u64 size, os::NativeHandle tmem);
-    /* v0.7.13: command 12 also brings nvdrv's transfer memory; the engines
-     * take it (and then own the handle) */
+    u32 DonorRequest();
+    bool DonorAccept(u32 request,u64 size,os::NativeHandle tmem,u64 nvSize,os::NativeHandle nv);
     void DonorAcceptNv(u64 size, os::NativeHandle tmem);
     bool DonorTakeNvTmem(os::NativeHandle *out, u64 *out_size);
-    void DonorFailed(u32 rc);
+    void DonorFailed(u32 request,u32 rc);
 
 
     /* v0.7.14: the donor asks this before it takes its heap (omrec 13) */

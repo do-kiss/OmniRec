@@ -180,7 +180,7 @@ namespace ams::mitm::applet {
                 const bool hbmenu = g_ui_stream_armed && tid == UINT64_C(0x010000000000100D) && client_info.override_status.IsHbl();
                 /* v0.7.14: Tesla's sessions, with the overlays (or their probe) on - their presents say when it shows; never captured */
                 if (tid == TeslaProgramId)
-                    return g_ovl_vi_mitm.load(std::memory_order_relaxed) && !IsOmniMenuOpening();
+                    return g_ovl_vi_mitm.load(std::memory_order_relaxed) && TrackLoaderDisplay();
                 return app_range || applet || hbmenu || IsRunningApplication(client_info.process_id);
             }
         public:

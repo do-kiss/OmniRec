@@ -10,7 +10,7 @@ body+="""
         t.set(1797609598,2026,12,18,23,59,58,28800);
         return t;
     }
-    u8 buffer[8192]{};
+    u8 buffer[192*1024]{};
 """
 body+=s[s.index("    using Path="):s.index("};\n}\nusing Sink")+3]
 stub=r'''
@@ -19,11 +19,33 @@ stub=r'''
 #include <algorithm>
 #include <cassert>
 #include <filesystem>
+#include <unistd.h>
 using u64=uint64_t; using s64=int64_t; using u8=uint8_t;
 #define ROOT "."
 #define R_FAILED(x) ((x)!=0)
 #define R_SUCCEEDED(x) ((x)==0)
-int armGetSystemTick(){return 1;}
+#include <condition_variable>
+#include <thread>
+#include <mutex>
+#include <vector>
+#include <atomic>
+#include <chrono>
+namespace os {
+using SdkMutex=std::mutex;
+struct EventType {std::mutex lock;std::condition_variable cv;bool signalled=false;};
+void WaitEvent(EventType* e){
+    std::unique_lock lock(e->lock);
+    e->cv.wait(lock,[&]{return e->signalled;});
+    e->signalled=false;
+}
+void SignalEvent(EventType* e){
+    std::lock_guard lock(e->lock);
+    e->signalled=true;
+    e->cv.notify_one();
+}
+}
+u64 armGetSystemTick(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+u64 armTicksToNs(u64 x){return x;}
 namespace fs {
 using FileHandle=FILE*; using DirectoryEntryType=int;
 constexpr int OpenMode_Write=1, OpenMode_AllowAppend=2;
@@ -33,10 +55,22 @@ int RenameFile(const char*a,const char*b){return std::filesystem::exists(b)?1:re
 int CreateFile(const char*p,int){FILE*f=fopen(p,"wbx");return f?fclose(f):1;}
 int DeleteFile(const char*p){return remove(p);}
 int OpenFile(FILE**f,const char*p,int){*f=fopen(p,"r+b");return !*f;}
+bool failWrite=false, failFlush=false, failReserve=false;
+int SetFileSize(FILE*f,s64 n) {
+    if(failReserve) return 1;
+    return fflush(f) || ftruncate(fileno(f),n);
+}
+std::atomic<bool> injectPause{},paused{};
 int WriteFile(FILE*f,s64 at,const void*buf,size_t n,WriteOption){
+    if(failWrite) return 1;
+    if(injectPause.exchange(false)){
+        paused=true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(258));
+        paused=false;
+    }
     return fseek(f,at,SEEK_SET) || fwrite(buf,1,n,f)!=n;
 }
-int FlushFile(FILE*f){return fflush(f);}
+int FlushFile(FILE*f){return failFlush || fflush(f);}
 void CloseFile(FILE*f){fclose(f);}
 }
 '''
@@ -62,6 +96,7 @@ int main(){
         Stem expected{};
         const char *values[]={"20261218235958","20261219010000","000419","2026121823595820261219010000"};
         assert(stem(expected,rule,values[basis(rule)]));
+        assert(!strcmp(expected,s.finalStem[0]?s.finalStem:s.prefix));
         assert((!strncmp(expected,"OmniRec",7)||!strncmp(expected,"OR_",3))==prefixed(rule));
         for(unsigned n=1;n<=count;n++)assert(s.exists(expected,count==1?0:n));
         unsigned files=0;
@@ -69,10 +104,166 @@ int main(){
         assert(files==count);
         std::filesystem::current_path("..");
     }
+    // Every tail alignment, including both sides of the suffix and wrap.
+    {
+        Storage q{};
+        q.async=true;
+        const size_t block=sizeof(q.buffer);
+        std::vector<u8> bank(67*block);
+        for(size_t tail=0;tail<67;++tail) for(size_t n=0;n<=22;++n) {
+            q.produced=tail+n;
+            q.consumed=tail;
+            q.depth=67; q.bias=0; q.ring=bank.data();
+            q.fill=n<22?17:0;
+            for(size_t i=0;i<n+(q.fill!=0);++i) {
+                const auto j=q.slot(tail+i);
+                q.jobs[j]={s64(i),17,i%2!=0,tail+i};
+                memset(q.ring+j*block,int(i+1),17);
+            }
+            assert(q.changeRing(bank.data()+45*block,22*block));
+            for(size_t i=0;i<n+(q.fill!=0);++i) {
+                const auto j=q.slot(tail+i);
+                assert(q.ring[j*block+16]==i+1);
+                if(i<n) assert(q.jobs[j].queuedAt==tail+i && q.jobs[j].sync==(i%2!=0));
+            }
+        }
+        puts("VIC reclaim: 1541 tail/occupancy combinations OK");
+    }
+    Storage s{};
+    s.async=true;
+    std::atomic<bool> quit{};
+    std::thread t([&]{
+        while(true) {
+            os::WaitEvent(&s.queued);
+            if(quit) return;
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            s.consume();
+        }
+    });
+    std::vector<u8> stage(11*sizeof(s.buffer)+32,0xa5);
+    s.reset(0,true);
+    assert(s.changeRing(stage.data(),stage.size()) && s.ring);
+
+    // Simulate a busy SD writer when VIC needs its copy surface back.
+    // Preserve an existing partial head across expansion and verify all
+    // payloads after overwriting the released surface and wrapping twice.
+    constexpr size_t surface=8847360;
+    std::vector<u8> combined(surface+2*0x220000+64,0x5a);
+    assert(s.changeRing(combined.data()+surface,2*0x220000) && s.depth==22);
+    assert(s.open());
+    std::vector<u8> video(52*sizeof(s.buffer)+7153);
+    for(size_t i=0;i<video.size();++i)video[i]=u8(i*13+i/65537);
+    assert(s.append(video.data(),137));
+    assert(s.expand(combined.data(),combined.size()-64) && s.depth==67);
+    fs::injectPause=true;
+    assert(s.append(video.data()+137,sizeof(s.buffer)-137));
+    while(!fs::paused) std::this_thread::yield();
+    assert(s.append(video.data()+sizeof(s.buffer),video.size()-sizeof(s.buffer)));
+    assert(fs::paused && s.peak==52 && !s.waits && s.startWaits==0);
+    assert(s.changeRing(combined.data()+surface,2*0x220000) && s.backlog()<=21 && s.depth==22);
+    std::fill(combined.begin(),combined.begin()+surface,0xa5);
+    assert(s.drain() && s.expand(combined.data(),combined.size()-64));
+    fs::injectPause=true;
+    const size_t prefixBytes=20*sizeof(s.buffer)+713;
+    assert(s.append(video.data(),prefixBytes));
+    while(!fs::paused) std::this_thread::yield();
+    assert(s.changeRing(combined.data()+surface,2*0x220000));
+    assert(fs::paused && s.backlog()==20 && s.fill==713);
+    std::fill(combined.begin(),combined.begin()+surface,0xa7);
+    assert(s.append(video.data()+prefixBytes,video.size()-prefixBytes) && s.close());
+    assert(s.skippedGrowth>0 && combined.back()==0x5a);
+    Storage::Path capture{};
+    s.filePath(capture,s.prefix,0);
+    FILE *check=fopen(capture,"rb");
+    std::vector<u8> payload(video.size());
+    for(int i=0;i<2;++i)
+        assert(check && fread(payload.data(),1,payload.size(),check)==payload.size() && payload==video);
+    assert(fgetc(check)==EOF); fclose(check);
+    puts("VIC loan 22->67->22: 52 queued, zero waits in burst, partial head, re-expand, reclaim during I/O, wrap and byte comparison OK");
+    s.reset(0,true);
+    assert(s.changeRing(stage.data(),stage.size()) && s.depth==11);
+
+    // Replay the longest observed card stall under a burst of large frames.
+    assert(s.open());
+    fs::injectPause=true;
+    std::vector<u8> burst(230763,0x72);
+    assert(s.append(burst.data(),burst.size()));
+    while(!fs::paused) std::this_thread::yield();
+    for(int i=1;i<8;++i) assert(s.append(burst.data(),burst.size()));
+    assert(fs::paused && s.waits==0 && s.peak>=9);
+    assert(s.close() && s.maxWriteUs>=258000 && !s.backlog());
+    assert(s.utilization()>0);
+    printf("258 ms SD stall, eight 230763 B frames, peak %llu/11, no producer waits before close\n",(unsigned long long)s.peak);
+    s.reset(0,true);
+    // Same burst with a 22-slot ring. A stalled writer cannot consume
+    // any slot until the pause ends. Check the last partial slot at close.
+    std::vector<u8> wide(22*sizeof(s.buffer)+32,0xa5);
+    assert(s.changeRing(wide.data(),wide.size()) && s.depth==22 && s.room());
+    assert(s.open());
+    fs::injectPause=true;
+    assert(s.append(burst.data(),burst.size()));
+    while(!fs::paused) std::this_thread::yield();
+    for(int i=1;i<17;++i) assert(s.append(burst.data(),burst.size()));
+    assert(fs::paused && !s.waits && s.startPeak>=19 && !s.room());
+    assert(s.periodicSync() && s.syncNext && s.deferredSync==1);
+    assert(s.close() && !s.backlog() && s.grows>=1 && s.firstJobs>=19);
+    Storage::Path startup{};
+    s.filePath(startup,s.prefix,0);
+    assert(std::filesystem::file_size(startup)==17*burst.size() && wide.back()==0xa5);
+    puts("22 slots, 17 x 230763 bytes during startup pause, no waits, exact final length OK");
+    s.reset(0,false);
+    fs::failReserve=true;
+    assert(s.open() && s.append(burst.data(),burst.size()) && s.close());
+    assert(s.growFailures==1 && !s.failed);
+    s.filePath(startup,s.prefix,0);
+    assert(std::filesystem::file_size(startup)==burst.size());
+    fs::failReserve=false;
+    s.reset(0,true);
+    assert(s.changeRing(stage.data(),stage.size()) && s.depth==11);
+    for(int part=0;part<3;++part) {
+        assert(s.open());
+        std::vector<unsigned char> expected;
+        for(int i=0;i<111;++i) {
+            std::vector<unsigned char> chunk((i*5531)%150000+1,i+part);
+            assert(s.append(chunk.data(),chunk.size()));
+            expected.insert(expected.end(),chunk.begin(),chunk.end());
+            if(i%19==0) assert(s.submit(true));
+            if(i==55) {
+                assert(s.changeRing(nullptr,0) && !s.backlog());
+                std::fill(stage.begin(),stage.end(),0xa5);
+                assert(s.changeRing(stage.data(),stage.size()));
+            }
+            assert(s.position()==expected.size());
+        }
+        expected[15]=123;
+        assert(s.patchEnd(15,&expected[15],1));
+        assert(s.close() && !s.backlog());
+        Storage::Path path{};
+        s.filePath(path,s.prefix,part?part+1:0);
+        FILE *in=fopen(path,"rb");
+        std::vector<unsigned char> actual(expected.size());
+        assert(in && fread(actual.data(),1,actual.size(),in)==actual.size() && actual==expected && fgetc(in)==EOF);
+        fclose(in);
+    }
+    assert(s.numbered && s.peak>1 && s.peak<=11);
+    assert(s.utilization()<=100);
+    assert(stage.back()==0xa5);
+    for(int i=0;i<2;++i){
+        s.reset(0,false);assert(s.open());
+        fs::failWrite=i==0;fs::failFlush=i==1;
+        assert(s.append("test",4)); (void)s.submit(true);
+        assert(!s.close() && !s.backlog() && s.failed);
+    }
+    fs::failWrite=fs::failFlush=false;
+    s.reset(0,false);
+    assert(s.changeRing(nullptr,0));
+    assert(s.open() && s.append("fallback",8) && s.close() && !s.usedRing);
+    quit=true;os::SignalEvent(&s.queued);t.join();
+    puts("Async SD: slow writes, ordered banks, periodic flush, patch, split, write/flush failures OK");
     puts("144 file-backed storage runs passed, including 1/2/3 parts and midnight.");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     Path(tmp,"storage.cpp").write_text(stub+body+check)
     subprocess.run(["c++","-std=c++20","-I"+str(src),"storage.cpp","-o","check"],cwd=tmp,check=True)
-    subprocess.run(["./check"],cwd=tmp,check=True)
+    subprocess.run(["./check"],cwd=tmp,check=True,timeout=20)

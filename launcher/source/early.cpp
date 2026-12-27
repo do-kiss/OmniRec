@@ -25,13 +25,15 @@ struct Options {
 // The existing worker only publishes a request. Never launch a process
 // or wait for the recorder on the thread serving the HOME menu.
 constexpr u64 RunningCore=~u64(0),IdleCore=0;
-constinit std::atomic<u64> wakeState{RunningCore};
+constinit std::atomic<u64> wakeState{IdleCore};
+constinit os::EventType requested;
 class LauncherControl {
 public:
     Result Wake(sf::Out<u32> out,u64 version,u64 abi) {
         u64 idle=IdleCore;
         const bool valid=abi==OMNI_LAUNCH_ABI && version!=RunningCore;
         const bool ok=valid && (version?wakeState.compare_exchange_strong(idle,version):wakeState.load()==IdleCore);
+        if(ok && version) os::SignalEvent(&requested);
         out.SetValue(ok?OMNI_LAUNCH_ABI:0);
         R_SUCCEED();
     }
@@ -136,13 +138,16 @@ extern "C" void PrepareBootMapping(FsFileSystem *sd) {
         bootHid=true;
     }
 }
-extern "C" void ConnectMappingService() {
+extern "C" bool ConnectMappingService() {
     // Once the recorder is enabled its live ownership is authoritative.
     {
         std::scoped_lock lk(serviceLock);
+        if(mappingReady.exchange(false)) serviceClose(&mappingService);
         if(R_SUCCEEDED(smGetService(&mappingService,"omrec"))) mappingReady=true;
     }
+    if(!mappingReady.load()) return false;
     finishBootMapping();
+    return true;
 }
 extern "C" unsigned CheckCaptureMapping(u64 pad) {
     if(!mappingReady.load()) {
@@ -166,7 +171,6 @@ extern "C" void MappingCounts(unsigned opens,unsigned per,unsigned any,u64 lastP
     std::scoped_lock lk(bootLock);
     counters[8]=preloadResult|(u64(firstBootResult)<<8)|(u64(bootQueries&0xffffff)<<16)|(u64(bootHidden&0xffffff)<<40);
 }
-extern "C" bool MappingSessionActive() { return manager.OmniSessionCount()!=0; }
 extern "C" void ReportMappingProbe(::Service *ctl) {
     static u64 sent[9]{},next=0,lastReport=0;
     const auto now=armTicksToNs(armGetSystemTick())/1000000;
@@ -183,30 +187,28 @@ extern "C" void ReportMappingProbe(::Service *ctl) {
 }
 void Main() {
     if(R_FAILED(sm::Initialize())) return;
+    os::InitializeEvent(&requested,false,os::EventClearMode_AutoClear);
     const Result rc=startProbe();
     readyMs=armTicksToNs(armGetSystemTick())/1000000;
-    if(R_SUCCEEDED(pmdmntInitialize())) {
+    if(R_SUCCEEDED(rc) && R_SUCCEEDED(pmdmntInitialize())) {
         os::ProcessId pid{};
         const Result home=pm::dmnt::GetProcessId(&pid,ncm::ProgramId{ncm::SystemAppletId::Qlaunch.value});
         const u64 atReady=R_SUCCEEDED(home)?1:pm::ResultProcessNotFound::Includes(home)?0:2;
         status=rc.GetValue()|(atReady<<32);
-        u64 expected=0;
-        std::memcpy(&expected,OMNI_VERSION,sizeof(OMNI_VERSION));
+        // Only B can request a session. The HID server remains installed even
+        // with auto-start disabled. Sleep until the next request, without polling.
         bool warm=false;
         for(;;) {
+            os::WaitEvent(&requested);
+            const u64 expected=wakeState.exchange(RunningCore);
             RunController(expected,warm);
             finishBootMapping();
             {
                 std::scoped_lock lk(serviceLock);
                 if(mappingReady.exchange(false)) serviceClose(&mappingService);
             }
-            if(R_FAILED(rc) || !MappingSessionActive()) break;
-            wakeState=IdleCore;
-            while(wakeState.load()==IdleCore && MappingSessionActive())
-                os::SleepThread(TimeSpan::FromMilliSeconds(40));
-            expected=wakeState.exchange(RunningCore);
-            if(!expected) break;
             warm=true;
+            wakeState=IdleCore;
         }
         pmdmntExit();
     }

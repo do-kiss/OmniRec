@@ -81,6 +81,8 @@ int main(int argc,char **argv) {
         }
     }
     assert(r.close() && r.sink.count==(split?2:1));
+    assert(r.metrics.frames==360 && r.metrics.gapCount==1);
+    assert(r.metrics.maxGapUs==3000000u+(full?33333u:16667u));
     uint64_t total=0;
     for(unsigned i=0;i<r.sink.count;i++) {
         char path[64]; snprintf(path,sizeof path,r.mp4?"%u.mp4":"%u.mkv",i);

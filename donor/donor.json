@@ -1,9 +1,9 @@
 {
-  "version": "0x00000940",
+  "version": "0x0000094c",
   "name": "omnirec-donor",
-  "title_id": "0x420000000524543C",
-  "title_id_range_min": "0x420000000524543C",
-  "title_id_range_max": "0x420000000524543C",
+  "title_id": "0x420000000524543B",
+  "title_id_range_min": "0x420000000524543B",
+  "title_id_range_max": "0x420000000524543B",
   "main_thread_stack_size": "0x00004000",
   "main_thread_priority": 44,
   "default_cpu_id": 3,
@@ -16,7 +16,9 @@
     "permissions": "0x0"
   },
   "service_access": [
-    "omrec"
+    "omrec",
+    "omrec:c",
+    "nvdrv:t"
   ],
   "service_host": [],
   "kernel_capabilities": [

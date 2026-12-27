@@ -1,5 +1,6 @@
 #include "applet_mitm_log.hpp"
 #include "applet_mitm_nv.hpp"
+#include "applet_mitm_net.hpp"
 #include "applet_mitm_sm.hpp"
 #include "omni_version.h"
 #include "control.h"
@@ -57,12 +58,13 @@ namespace ams::mitm::applet {
             clockMs=value.ms;
         }
         constinit os::SdkMutex g_lock;
+        constinit bool draining=false;
         constinit bool g_ready = false;
         /* v0.7.10: held in memory while a teardown races an applet - each
          * flushed line costs the SD ~15 ms, and 20 of them lost the race */
         constinit bool g_defer = false;
         constinit u64 g_defer_tick = 0;   /* v0.7.14: held at most ~3 s - nothing waits forever for its release */
-        constinit char g_defer_buf[8192];
+        constinit char g_defer_buf[16384];
         constinit size_t g_defer_len = 0;
 
         void AppendToLog(const char *data, size_t n) {
@@ -90,7 +92,9 @@ namespace ams::mitm::applet {
          * with the stream off. Held lines go out in one write a minute, when
          * 8 KB are held, or when the game closes. */
         bool GameQuiet() { return g_release_mode && g_app_pid.load(std::memory_order_relaxed) != 0; }
-        bool Quiet() { return StreamQuiet() || GameQuiet(); }
+        // Batch setup and source handoffs too. A synchronous SD flush for each
+        // status line delays the first picture by hundreds of milliseconds.
+        bool Quiet() { return StreamQuiet() || GameQuiet() || (g_release_mode && NetClientPresent()); }
         constexpr u64 GameFlushNs = UINT64_C(60000000000);
         constinit u64 g_held_tick = 0;   /* when the oldest held line came in */
 
@@ -203,16 +207,28 @@ namespace ams::mitm::applet {
     void LogSession(bool enabled) {
         {
             std::scoped_lock lk(g_lock);
-            if(session) return;
+            if(session && !draining) return;
+            if(draining) {
+                if(g_ready) WriteHeld();
+                draining=g_ready=g_defer=false;
+            }
             session=true;
             start=readClock().stamp;
             LogPath[0]=0;
         }
         if(enabled) LogEnable(true);
     }
+    void LogBeginDrain() {
+        std::scoped_lock lk(g_lock);
+        draining=true;
+        // Return the shutdown IPC promptly. The unload poll flushes blockers
+        // and the final exit path synchronously commits remaining diagnostics.
+        if(g_ready) { g_defer=true; g_defer_tick=armGetSystemTick(); }
+    }
     void LogEndSession() {
         LogEnable(false);
         std::scoped_lock lk(g_lock);
+        draining=false;
         session=false;
     }
 
@@ -220,9 +236,8 @@ namespace ams::mitm::applet {
 
     void LogLine(const char *fmt, ...) {
         std::scoped_lock lk(g_lock);
-        if (!g_ready) {
-            return;
-        }
+        if (!g_ready || (draining && std::strncmp(fmt,"unload:",7) &&
+                         std::strncmp(fmt,"capture:",8) && std::strncmp(fmt,"donor:",6))) return;
 
         char line[512];
         const u64 ms = armTicksToNs(armGetSystemTick()) / UINT64_C(1000000);
@@ -287,6 +302,12 @@ namespace ams::mitm::applet {
 
 
 
+    // Called by the heartbeat, never the encoder. Drain early enough to
+    // absorb another source's setup burst without flushing every line.
+    void LogPressureCheck() {
+        std::scoped_lock lk(g_lock);
+        if(g_ready && g_defer_len>=sizeof(g_defer_buf)/4) WriteHeld();
+    }
     void LogFlushStale() {
         std::scoped_lock lk(g_lock);
         if (g_ready && !g_defer && !StreamQuiet() && g_defer_len != 0 && armTicksToNs(armGetSystemTick() - g_held_tick) >= GameFlushNs) { WriteHeld(); }

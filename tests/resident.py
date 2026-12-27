@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 early=(root/'launcher/source/early.cpp').read_text()
 main=(root/'launcher/source/main.c').read_text()
 wake=early[early.index('constexpr u64 RunningCore'):early.index('constinit sf::UnmanagedServiceObject')]
-loop=early[early.index('        u64 expected=0;'):early.index('        pmdmntExit();')]
+loop=early[early.index('        bool warm=false;'):early.index('        pmdmntExit();')]
 run=main[main.index('int RunController('):]
 with tempfile.TemporaryDirectory() as tmp:
     test=Path(tmp)/'launcher.cpp'
@@ -23,6 +23,7 @@ namespace sf {template<class T>struct Out { T* value; void SetValue(T x){*value=
 #define R_SUCCEEDED(x) ((x)==0)
 #define R_FAILED(x) ((x)!=0)
 #define _Static_assert static_assert
+namespace os { struct EventType {bool signaled=false;}; void SignalEvent(EventType* e){e->signaled=true;} }
 '''+wake+r'''
 u64 version(const char* text) {
     u64 raw=0;
@@ -39,7 +40,11 @@ void Launcher(bool warm){assert(warm==(launches>0));++launches;live=true;}
 #define tipcDispatchInOut(a,b,c,out) (out=1,0)
 int smGetService(int*,const char*){return 0;}
 void serviceClose(int* s){if(s==&mappingService) ++closed;}
-void ConnectMappingService(){assert(!mappingReady.exchange(true));}
+bool mappingAvailable=true;
+bool ConnectMappingService(){
+    if(!mappingAvailable) return false;
+    assert(!mappingReady.exchange(true));return true;
+}
 void ReportMappingProbe(int*){}
 void finishBootMapping(){}
 bool MappingSessionActive(){return home;}
@@ -50,7 +55,7 @@ u32 supported=OMNI_LAUNCH_ABI;
 int serviceDispatchInOut(int*,int cmd,u64,u64& out){assert(cmd==30);out=actual;return 0;}
 int serviceDispatchInOut(int*,int cmd,u32 in,u32& out){
     if(cmd==35){assert(in==OMNI_LAUNCH_ABI);out=supported;}
-    else {assert(cmd==25 && in==1);out=0;++enables;}
+    else {assert(cmd==25 && in==1 && mappingReady);out=0;++enables;}
     return 0;
 }
 int serviceDispatchOut(int*,int cmd,u32& out){
@@ -59,29 +64,33 @@ int serviceDispatchOut(int*,int cmd,u32& out){
     return 1; // the old core exited
 }
 '''+run+r'''
-struct TimeSpan {static int FromMilliSeconds(int x){return x;}};
+struct Finished{};
 namespace os {
-    void SleepThread(int) {
-        assert(!mappingReady && !live);
-        if(++resumes==3) {home=false;return;}
-        LauncherControl b;
+    void WaitEvent(EventType* e) {
+        assert(!mappingReady && !live && wakeState==0);
+        if(++resumes==4) throw Finished{};
+        LauncherControl c;
         u32 ack=0;
-        b.Wake({&ack},0,OMNI_LAUNCH_ABI);
-        assert(ack==OMNI_LAUNCH_ABI && wakeState==0);
-        actual=version("0.9.65");
-        b.Wake({&ack},actual,0);
-        assert(!ack && wakeState==0);
-        b.Wake({&ack},actual,OMNI_LAUNCH_ABI);
-        assert(ack==OMNI_LAUNCH_ABI && wakeState==actual);
-        b.Wake({&ack},actual,OMNI_LAUNCH_ABI);
-        assert(!ack);
+        c.Wake({&ack},0,OMNI_LAUNCH_ABI);
+        assert(ack==OMNI_LAUNCH_ABI && !e->signaled);
+        actual=version(resumes==1?OMNI_VERSION:"0.9.76");
+        c.Wake({&ack},actual,0);
+        assert(!ack && !e->signaled);
+        c.Wake({&ack},actual,OMNI_LAUNCH_ABI);
+        assert(ack==OMNI_LAUNCH_ABI && e->signaled && wakeState==actual);
+        e->signaled=false;
+        c.Wake({&ack},actual,OMNI_LAUNCH_ABI);
+        assert(!ack && !e->signaled);
     }
 }
 int main(){
-    int rc=0;
+    try {
 '''+loop+r'''
+    } catch(Finished&) {}
     assert(launches==3 && enables==3 && closed==3 && !mappingReady);
-    assert(RunController(version("0.9.66"),true)==1 && enables==3);
+    assert(RunController(version("0.9.77"),true)==1 && enables==3);
+    mappingAvailable=false;
+    assert(RunController(actual,true)==1 && enables==3 && !mappingReady);
     supported=0;
     assert(RunController(actual,true)==1 && enables==3);
 }

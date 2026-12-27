@@ -43,7 +43,11 @@ namespace ams::mitm::applet {
         /* v0.7.17: two producers now (grc:d, the final output recorder), one at a time */
         constinit std::atomic_flag g_push_lock = ATOMIC_FLAG_INIT;
         constinit std::atomic<u64> g_grc_data_ns{0};      /* grc:d's last sound */
-        constinit os::EventType g_game_wake;
+        constinit os::EventType g_game_wake, g_home_wake;
+        u64 AlbumAudioPid() {
+            const u64 pid=g_live_pid.load();
+            return pid && pid==g_applet_target_pid.load() ? pid : 0;
+        }
         constinit std::atomic<u64> g_rec_sound_ns{0};     /* v0.7.17: the recorder's last non-silent buffer */
         constinit std::atomic<u64> g_audout_ns{0};        /* v0.7.17: audout PCM last went into the ring */
         constinit std::atomic<bool> g_home_running{false}; /* v0.7.22: the HOME menu's recorder has the ring */
@@ -59,16 +63,56 @@ namespace ams::mitm::applet {
         u64 g_mix_generation=1;
         bool g_last_was_audout=false; // all four fields under RingLock
 
-        void Push(const u8 *p, size_t n, bool fallback=false) {
+        omnirec::audio::SilenceProbe probe{};
+        enum GameSource { Native, Mix, Direct, Sources };
+        omnirec::audio::InputHealth health[Sources]{};
+        unsigned audibleChanges[Sources]{};
+        GameSource audibleSource=Sources;
+        void accepted(GameSource source,size_t bytes,bool audible) {
+            health[source].used+=bytes/4;
+            if(audible && source!=audibleSource) {
+                if(audibleSource!=Sources) ++audibleChanges[source];
+                audibleSource=source;
+            }
+        }
+        u64 pcmEnd=0;
+        unsigned probes=0, switches=0;
+        bool hasSound(const u8 *p,size_t n) {
+            for(size_t i=0;i<n;++i) if(p[i]) return true;
+            return false;
+        }
+        void Push(const u8 *p, size_t n, bool fallback=false,bool native=false) {
             while (g_push_lock.test_and_set(std::memory_order_acquire)) { os::SleepThread(TimeSpan::FromMicroSeconds(50)); }
             ON_SCOPE_EXIT { g_push_lock.clear(std::memory_order_release); };
             g_ring_users.fetch_add(1);
             ON_SCOPE_EXIT { g_ring_users.fetch_sub(1); };
             u8 *const ring = g_ring.load();
             if (ring == nullptr) { return; }
+            const u64 now=armTicksToNs(armGetSystemTick());
+            const bool audible=(native || fallback) && hasSound(p,n);
+            if(native) {
+                if(g_home_running || g_ui_session_active || AlbumAudioPid()) return;
+                const bool prior=probe.probing;
+                health[Native].observe(now,n,audible);
+                const bool use=probe.primary(now,audible);
+                if(probe.probing && !prior) ++probes;
+                g_grc_data_ns.store(probe.probing?0:now);
+                if(!use) return;
+            }
             // A native packet may have arrived while audrec waited for the ring.
             if (fallback && (g_home_running.load() ||
                 omnirec::audio::nativeReady(armTicksToNs(armGetSystemTick()),g_grc_data_ns.load()))) return;
+            if(fallback) {
+                if(g_ui_session_active || AlbumAudioPid()) return;
+                health[Mix].observe(now,n,audible);
+                // Allow direct output to be sampled on sustained mix silence.
+                // Do not abandon the mix until direct sound was actually accepted.
+                g_rec_sound_ns.store(health[Mix].prefer(now)?now:0);
+                if(!audible && omnirec::audio::recent(now,g_audout_ns.load(),60000000)) return;
+                const auto previous=probe.alternate;
+                if(!probe.fallback(now,audible)) return;
+                if(probe.alternate!=previous && !omnirec::audio::recent(now,previous,100000000)) ++switches;
+            }
             size_t head = g_head.load(std::memory_order_relaxed);
             const size_t tail = g_tail.load(std::memory_order_acquire);
             if (n > RingSize - 4) { return; }
@@ -81,6 +125,8 @@ namespace ams::mitm::applet {
                 std::memcpy(ring + at, p + i, k);
                 i += k;
             }
+            if(native || fallback) accepted(native?Native:Mix,n,audible);
+            pcmEnd=now/1000;
             g_head.store(head + n, std::memory_order_release);
             g_last_was_audout=false;
         }
@@ -92,7 +138,22 @@ namespace ams::mitm::applet {
             u8 *ring=g_ring.load();
             if(!ring)return;
             size_t head=g_head.load(std::memory_order_relaxed);
-            sft::mix::Mix(ring,RingSize,g_tail.load(std::memory_order_relaxed),head,cursor,pcm,bytes);
+            const auto now=armTicksToNs(armGetSystemTick());
+            if(g_ui_session_active || AlbumAudioPid() || g_home_running) return;
+            const bool audible=hasSound(pcm,bytes);
+            health[Direct].observe(now,bytes,audible);
+            if(health[Mix].prefer(now) || omnirec::audio::nativeReady(now,g_grc_data_ns.load())) return;
+            if(!audible && !omnirec::audio::recent(now,g_audout_ns.load(),60000000)) return;
+            auto candidate=probe;
+            if(!candidate.fallback(now,audible)) return;
+            const size_t oldHead=head;
+            const auto mixed=sft::mix::Mix(ring,RingSize,g_tail.load(std::memory_order_relaxed),head,cursor,pcm,bytes);
+            if(!mixed.accepted) return;
+            if(candidate.alternate!=probe.alternate && !omnirec::audio::recent(now,probe.alternate,100000000)) ++switches;
+            probe=candidate;
+            if(audible) g_audout_ns.store(now);
+            accepted(Direct,mixed.accepted,audible);
+            if(head>oldHead) pcmEnd=now/1000;
             g_head.store(head,std::memory_order_release);
         }
 
@@ -110,7 +171,7 @@ namespace ams::mitm::applet {
         void AudioThread(void *) {
             ::Service srv = {};
             bool open = false;
-            u32 errors = 0;
+            u32 errors = 0, attempts = 0;
             for (;;) {
                 if (!g_audio_enabled.load(std::memory_order_relaxed)) {
                     os::SleepThread(TimeSpan::FromMilliSeconds(300));
@@ -130,14 +191,25 @@ namespace ams::mitm::applet {
                     }
                 }
                 if (!open) {
-                    SmUse sm_grc;
-                    const ::Result rc = smGetService(&srv, "grc:d");
+                    ::Result rc;
+                    {
+                        SmUse sm_grc;
+                        if(!sm_grc.ok()) {
+                            // Do not dispatch on an invalid SM session under applet pressure.
+                            os::SleepThread(TimeSpan::FromMilliSeconds(omnirec::audio::retryMs(++attempts)));
+                            continue;
+                        }
+                        rc = smGetService(&srv, "grc:d");
+                    }
                     if (R_FAILED(rc)) {
                         g_audio_state.store(2, std::memory_order_relaxed);
-                        LogLine("audio: grc:d unavailable rc=0x%x - no game audio", rc);
-                        os::SleepThread(TimeSpan::FromSeconds(10));
+                        const auto delay=omnirec::audio::retryMs(++attempts);
+                        if(attempts<=3 || attempts%12==0)
+                            LogLine("audio: grc:d open rc=0x%x retry_ms=%u fallback eligible",rc,delay);
+                        os::SleepThread(TimeSpan::FromMilliSeconds(delay));
                         continue;
                     }
+                    attempts=0;
                     open = true;
                     LogLine("audio: grc:d open");
                 }
@@ -150,7 +222,7 @@ namespace ams::mitm::applet {
                     LogLine("audio: grc:d Begin rc=0x%x", rc);
                     if (R_FAILED(rc)) {
                         g_audio_state.store(3, std::memory_order_relaxed);
-                        LogLine("audio: the recorder would not start - no game audio this boot");
+                        LogLine("audio: grc:d Begin failed, using fallback");
                         for (;;) { os::SleepThread(TimeSpan::FromSeconds(3600)); }
                     }
                     continue;
@@ -158,9 +230,16 @@ namespace ams::mitm::applet {
                 if (R_FAILED(rc)) {
                     /* the game went away, or its recording is disabled */
                     if (++errors <= 5 || errors % 100 == 0) { LogLine("audio: transfer rc=0x%x (%u)", rc, errors); }
-                    os::SleepThread(TimeSpan::FromMilliSeconds(200));
+                    if(errors==1) WakeGameAudio();
+                    if(errors>=5) {
+                        serviceClose(&srv);
+                        open=false;
+                        errors=0;
+                        os::SleepThread(TimeSpan::FromMilliSeconds(1000));
+                    } else os::SleepThread(TimeSpan::FromMilliSeconds(200));
                     continue;
                 }
+                errors=0;
                 g_begin_called = true;   /* begun - here or earlier this boot - so it is drained from now on */
                 if (g_audio_state.load(std::memory_order_relaxed) != 1) {
                     g_audio_state.store(1, std::memory_order_relaxed);
@@ -168,8 +247,10 @@ namespace ams::mitm::applet {
                 }
                 /* read continuously (so a stream starts with current sound);
                  * keep it only while a stream runs */
-                if (n != 0) { g_grc_data_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed); }
-                if (g_audio_active.load(std::memory_order_relaxed) && n != 0 && !g_home_running.load(std::memory_order_relaxed)) { Push(g_chunk, n & ~3u); }
+                if(n && n<=ChunkSize) {
+                    if(g_audio_active.load()) Push(g_chunk,n & ~3u,false,true);
+                    else g_grc_data_ns.store(armTicksToNs(armGetSystemTick()));
+                }
             }
         }
 
@@ -331,7 +412,7 @@ namespace ams::mitm::applet {
                 !g_app_tid.load() || g_app_excluded.load() || g_app_pid.load()!=app) return false;
             return omnirec::audio::eligible(armTicksToNs(armGetSystemTick()),app,g_audio_present_pid.load(),
                 armTicksToNs(g_app_present_tick.load()),g_grc_data_ns.load(),
-                g_ui_session_active.load() || g_home_running.load());
+                g_ui_session_active.load() || AlbumAudioPid() || g_home_running.load());
         }
 
         void RecThread(void *) {
@@ -379,14 +460,7 @@ namespace ams::mitm::applet {
                         if (!live || !g_audio_active.load() || session!=GameAudioSession()) return;
                         if (windows < 6) { const u32 p = Peak(pcm, n); if (p > peak) { peak = p; } }
                         bytes += n;
-                        {
-                            const u64 *w = reinterpret_cast<const u64 *>(pcm);
-                            for (size_t q = 0; q < n / 8; ++q) { if (w[q] != 0) { g_rec_sound_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed); break; } }
-                        }
-                        /* the game's audout PCM has the ring (the recorder hears nothing of it);
-                         * v0.7.22: so has the HOME menu's recorder while the HOME menu streams */
-                        const bool audout=omnirec::audio::recent(armTicksToNs(armGetSystemTick()),g_audout_ns.load(),60000000);
-                        if (!audout) Push(pcm,n & ~static_cast<size_t>(3),true);
+                        Push(pcm,n & ~static_cast<size_t>(3),true);
                     });
                     if (!ok) { retry.failed(armTicksToNs(armGetSystemTick())); break; }
                     if (bytes>=48000*4) retry.failures=0;
@@ -423,11 +497,16 @@ namespace ams::mitm::applet {
             // (live game path) and never arms that flag — also record while its
             // menu is open or HOME audio stays silent on SwitchU.
             return g_audio_enabled.load(std::memory_order_relaxed) && g_audio_active.load(std::memory_order_relaxed) &&
-                   (g_ui_session_active.load(std::memory_order_relaxed) || SwitchUOpen());
+                   (g_ui_session_active.load(std::memory_order_relaxed) || AlbumAudioPid() || SwitchUOpen());
         }
 
         /* Prefer SwitchU's menu (100D) when it is the HOME stand-in; else qlaunch. */
         bool ResolveHomePid(os::ProcessId *out, const char **out_who) {
+            if (const auto album=AlbumAudioPid()) {
+                out->value=album;
+                *out_who="Album/hbmenu";
+                return true;
+            }
             if (SwitchUOpen()) {
                 if (R_SUCCEEDED(::ams::pm::dmnt::GetProcessId(out, ncm::ProgramId{AlbumId})) && out->value != 0) {
                     *out_who = "SwitchU's menu";
@@ -460,8 +539,10 @@ namespace ams::mitm::applet {
         void HomeThread(void *) {
             u32 failures = 0;
             for (;;) {
-                os::SleepThread(TimeSpan::FromMilliSeconds(200));
-                if (failures >= 3 || !HomeWanted()) { continue; }
+                os::TimedWaitEvent(std::addressof(g_home_wake),TimeSpan::FromMilliSeconds(200));
+                if (!HomeWanted()) continue;
+                const auto album=AlbumAudioPid();
+                if (!album && failures>=3) continue;
                 os::ProcessId pid{0};
                 const char *who = "qlaunch";
                 if (!ResolveHomePid(std::addressof(pid), std::addressof(who))) {
@@ -472,6 +553,12 @@ namespace ams::mitm::applet {
                 ::Service srv = {};
                 ::Event ev = {};
                 if (!RecOpen(&srv, &ev, HomeRec, pid.value)) {
+                    if (album) {
+                        // An applet can exit before audrec opens. Never penalize HOME for it.
+                        LogLine("audio: Album mix unavailable");
+                        os::TimedWaitEvent(std::addressof(g_home_wake),TimeSpan::FromMilliSeconds(800));
+                        continue;
+                    }
                     if (++failures >= 3) { LogLine("audio: the HOME menu's recorder did not open 3 times - no HOME menu sound this boot"); }
                     os::SleepThread(TimeSpan::FromSeconds(5));
                     continue;
@@ -484,8 +571,9 @@ namespace ams::mitm::applet {
                 u64 bytes = 0;
                 u32 peak = 0, windows = 0, loud = 0;
                 u64 win_t0 = armTicksToNs(armGetSystemTick());
-                while (HomeWanted()) {
-                    if (R_FAILED(eventWait(&ev, 200000000))) { continue; }
+                while (HomeWanted() && album==AlbumAudioPid()) {
+                    if (R_FAILED(eventWait(&ev, 40000000))) { continue; }
+                    if (!HomeWanted() || album!=AlbumAudioPid()) break;
                     const bool ok = RecRelease(&srv, HomeRec, [&](const u8 *pcm, size_t n) {
                         const u32 p = Peak(pcm, n);
                         if (p > peak) { peak = p; }
@@ -493,7 +581,7 @@ namespace ams::mitm::applet {
                         bytes += n;
                         Push(pcm, n & ~static_cast<size_t>(3));
                     });
-                    if (!ok) { ++failures; break; }
+                    if (!ok) { if(!album) ++failures; break; }
                     /* the first minute, every 10 s: is there any sound in it - the
                      * one thing this recorder is not yet known to give on every firmware */
                     if (windows < 6 && armTicksToNs(armGetSystemTick()) - win_t0 >= UINT64_C(10000000000)) {
@@ -516,6 +604,7 @@ namespace ams::mitm::applet {
     void WakeGameAudio() { os::SignalEvent(std::addressof(g_game_wake)); }
 
     void StartAudio() {
+        os::InitializeEvent(std::addressof(g_home_wake),false,os::EventClearMode_AutoClear);
         os::InitializeEvent(std::addressof(g_game_wake),false,os::EventClearMode_AutoClear);
         /* v0.7.24 (#95): the sound threads run with the server threads, above
          * the file system's - at the base priority, a game loading assets kept
@@ -550,15 +639,25 @@ namespace ams::mitm::applet {
         g_audout_ns.store(0);
         g_rec_sound_ns.store(0);
         g_ring.store(ring);
+        g_audio_active.store(true);
+        os::SignalEvent(std::addressof(g_home_wake));
         WakeGameAudio();
     }
 
     void AudioDetachRing() {
         g_ring.store(nullptr);
         while (g_ring_users.load() != 0) { os::SleepThread(TimeSpan::FromMilliSeconds(1)); }
+        constexpr const char* names[]={"grc","audrec","audout"};
+        for(unsigned i=0;i<Sources;++i) {
+            const auto &h=health[i];
+            if(h.frames) LogLine("audio: input=%s observed_ms=%llu accepted_ms=%llu quiet_runs=%u longest_quiet_ms=%llu sound_resumed=%u audible_switches_to=%u",
+                names[i],(unsigned long long)(h.frames/48),(unsigned long long)(h.used/48),
+                h.quietRuns,(unsigned long long)(h.longest/48),h.returns,audibleChanges[i]);
+        }
+        if(probes) LogLine("audio: native_zero_probes=%u audible_fallbacks=%u",probes,switches);
     }
 
-    size_t AudioTake(u8 *dst, size_t max) {
+    size_t AudioTake(u8 *dst, size_t max,u64 &endUs) {
         RingLock lock;
         u8 *const ring = g_ring.load();
         if (ring == nullptr) { return 0; }
@@ -573,6 +672,7 @@ namespace ams::mitm::applet {
             std::memcpy(dst + i, ring + at, k);
             i += k;
         }
+        endUs=omnirec::audio::pcmEndUs(pcmEnd,head-tail-n);
         g_tail.store(tail + n, std::memory_order_release);
         sft::volume::Apply(dst, n, g_stream_volume.load(std::memory_order_relaxed));   /* PR #121: 100% leaves it untouched */
         return n;
@@ -606,9 +706,6 @@ namespace ams::mitm::applet {
     }
 
     void AudioOutFeed(const u8 *pcm, size_t n, u32 channels,size_t &cursor) {
-        static bool said = false;
-        if (!said) { said = true; LogLine("audio: the game's own audout sound goes into the stream (%u channel(s)) - grc:d and the recorder have none", channels); }
-        g_audout_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed);
         if (channels == 2) { MixPush(pcm, n & ~static_cast<size_t>(3),cursor); return; }
         if (channels == 0 || channels > 8) { return; }
         /* Preserve stereo directly; six-channel narration joins the first pair. */
@@ -626,6 +723,9 @@ namespace ams::mitm::applet {
 
     void AudioFlush() {
         RingLock lock;
+        probe={}; pcmEnd=0; probes=switches=0;
+        for(unsigned i=0;i<Sources;++i) { health[i]={}; audibleChanges[i]=0; }
+        audibleSource=Sources;
         ++g_mix_generation;g_mix_anchor_ns=0;
         g_tail.store(g_head.load(std::memory_order_acquire), std::memory_order_release);
     }

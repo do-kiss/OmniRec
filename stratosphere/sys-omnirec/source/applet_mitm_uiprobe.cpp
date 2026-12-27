@@ -149,7 +149,7 @@ namespace ams::mitm::applet {
                 case 0x010000000000002D: return "vi";
                 case 0x0100000000000035: return "grc";
                 case 0x420000000524543A: return "OmniRec";
-                case 0x420000000524543B: return "omnirec-launch";
+                case 0x420000000524543C: return "omnirec-launch";
                 default: return AppletName(tid);
             }
         }

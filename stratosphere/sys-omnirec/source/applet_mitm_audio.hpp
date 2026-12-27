@@ -32,7 +32,7 @@ namespace ams::mitm::applet {
     constexpr size_t AudioRingBytes = 64 * 1024;
     void AudioAttachRing(u8 *ring);
     void AudioDetachRing();
-    size_t AudioTake(u8 *dst, size_t max);
+    size_t AudioTake(u8 *dst, size_t max,u64 &endUs);
 
     /* drop everything queued (a stream ended, or started) */
     void AudioFlush();

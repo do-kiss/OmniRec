@@ -1,4 +1,8 @@
-// Temporary Applet-pool transfer memory for sys-omnirec.
+// B is the switchable session PID. Its heap is lent to A only on demand.
+#include "../../stratosphere/sys-omnirec/source/launcher_protocol.h"
+#include "../../stratosphere/sys-omnirec/source/omni_version.h"
+#include <string.h>
+#include "../../stratosphere/sys-omnirec/source/loan_protocol.h"
 #include <switch.h>
 
 u32 __nx_applet_type = AppletType_None;
@@ -21,16 +25,8 @@ void __appInit(void) {
 
 void __appExit(void) { smExit(); }
 
-int main(void) {
-    Service ctl;
-    if (R_FAILED(smGetService(&ctl, "omrec"))) { return 1; }
-    smExit();   /* sm only for this */
-
-    /* v0.7.14: the module may ask for less (omrec 13: the HOME menu streaming
-     * beside a big applet such as System Settings); a module before it: 42 */
-    u32 cap_mb = 42;
-    if (R_FAILED(serviceDispatchOut(&ctl, 13, cap_mb)) || cap_mb < 22 || cap_mb > 42) { cap_mb = 42; }
-
+static void lend(Service ctl, u32 request) {
+    const u32 cap_mb=request & 255;
     /* the largest the Applet pool grants (2 MB steps, the heap unit). Not
      * below 22: the module streams from no less (MinCaptureBytes in
      * applet_mitm_nv.cpp), and a smaller loan only held memory the applets
@@ -51,32 +47,154 @@ int main(void) {
     Result rc = size > nv_size ? svcCreateTransferMemory(&tmem, addr, size - nv_size, Perm_None) : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
     if (R_SUCCEEDED(rc)) { rc = svcCreateTransferMemory(&nv_tmem, (u8 *)addr + size - nv_size, nv_size, Perm_None); }
     if (R_SUCCEEDED(rc)) {
-        const struct { u64 size, nv_size; } in = { size - nv_size, nv_size };
-        const Result drc = serviceDispatchIn(&ctl, 12, in, .in_num_handles = 2, .in_handles = { tmem, nv_tmem });
-        svcCloseHandle(tmem);   /* the module holds its own copies; the memory stays lent */
-        svcCloseHandle(nv_tmem);
-        if (R_FAILED(drc)) {
-            /* a module before v0.7.13: the whole heap, as one (cmd 10) */
-            if (R_SUCCEEDED(svcCreateTransferMemory(&tmem, addr, size, Perm_None))) {
-                serviceDispatchIn(&ctl, 10, size, .in_num_handles = 1, .in_handles = { tmem });
-                svcCloseHandle(tmem);
-            }
-        }
-    } else {
-        if (tmem != INVALID_HANDLE) { svcCloseHandle(tmem); }
-        const u32 urc = rc;
-        serviceDispatchIn(&ctl, 11, urc);
+        const OmniLoan in = { .request=request, .reserved=0, .size=size-nv_size, .nv_size=nv_size };
+        rc=serviceDispatchIn(&ctl, 12, in, .in_num_handles = 2, .in_handles = { tmem, nv_tmem });
     }
-    serviceClose(&ctl);
-
-    /* Hold it while it is lent. Shrinking the heap is refused while the pages
-     * are transferred; once the module unmaps and closes its handle, the next
-     * try succeeds and the memory is back in the Applet pool within ~5 ms -
-     * pm:shell's TerminateProcess took ~200 ms, too slow for a browser applet
-     * that starts while we stream. The module still terminates us as a
-     * backstop. */
+    if (tmem != INVALID_HANDLE) svcCloseHandle(tmem);
+    if (nv_tmem != INVALID_HANDLE) svcCloseHandle(nv_tmem);
+    if (R_FAILED(rc)) {
+        const struct { u32 request, error; } in = {request,rc};
+        serviceDispatchIn(&ctl,11,in);
+    }
+    // Do not terminate a donor while the video engines still own its pages.
     if (size != 0) {
         while (R_FAILED(svcSetHeapSize(&addr, 0))) { svcSleepThread(5000000ull); }
     }
-    return 0;
+}
+
+// Check registration before connecting. A missing service can otherwise
+// block GetService while the core is off or the package is incomplete.
+static bool connectReady(Service *out, const char *name) {
+    const SmServiceName key=smEncodeName(name);
+    u8 present=0;
+    return R_SUCCEEDED(tipcDispatchInOut(smGetServiceSessionTipc(),65100,key,present)) &&
+           (present&1) && R_SUCCEEDED(smGetService(out,name));
+}
+// The recording heap must remain completely releasable. Use a separate
+// nvdrv session in B, with one page of our own and no GPU jobs or game handles.
+static Service earlyNv;
+static u8 earlyTransfer[0x40000] __attribute__((aligned(4096)));
+static u8 earlyPage[4096] __attribute__((aligned(4096)));
+
+static Result earlyOpen(const char *name,u32 *fd) {
+    struct {u32 fd,error;} out={0};
+    Result rc=serviceDispatchOut(&earlyNv,0,out,
+        .buffer_attrs={SfBufferAttr_HipcMapAlias|SfBufferAttr_In},
+        .buffers={{name,strlen(name)}});
+    *fd=out.fd;
+    return R_FAILED(rc)?rc:out.error;
+}
+static Result earlyIoctl(u32 fd,u32 cmd,void *data,size_t size) {
+    const struct {u32 fd,cmd;} in={fd,cmd};
+    u32 error=0;
+    Result rc=serviceDispatchInOut(&earlyNv,1,in,error,
+        .buffer_attrs={SfBufferAttr_HipcAutoSelect|SfBufferAttr_In,SfBufferAttr_HipcAutoSelect|SfBufferAttr_Out},
+        .buffers={{data,size},{data,size}});
+    return R_FAILED(rc)?rc:error;
+}
+static Result reserveZero(u32 *address,u32 *stage) {
+    *stage=1;
+    if(!connectReady(&earlyNv,"nvdrv:t")) return MAKERESULT(Module_Libnx,LibnxError_NotInitialized);
+    Handle transfer=INVALID_HANDLE;
+    const u32 bytes=sizeof earlyTransfer;
+    *stage=2;
+    Result rc=svcCreateTransferMemory(&transfer,earlyTransfer,bytes,Perm_None);
+    if(R_FAILED(rc)) return rc;
+    *stage=3;
+    rc=serviceDispatchIn(&earlyNv,3,bytes,.in_num_handles=2,
+                         .in_handles={CUR_PROCESS_HANDLE,transfer});
+    svcCloseHandle(transfer);
+    if(R_FAILED(rc)) return rc;
+    // Use the same order, memory attributes and channel initialization
+    // as RunVicBlit. No submit or foreign handles on this channel.
+    u32 map=0,vic=0;
+    *stage=4;
+    if(R_FAILED(rc=earlyOpen("/dev/nvmap",&map))) return rc;
+    struct {u32 size,handle;} create={sizeof earlyPage,0};
+    *stage=5;
+    if(R_FAILED(rc=earlyIoctl(map,0xc0080101,&create,sizeof create))) return rc;
+    struct {u32 handle,heap,flags,align; u8 kind,pad[7]; u64 addr;} alloc={
+        .handle=create.handle,.align=4096,.addr=(u64)earlyPage};
+    *stage=6;
+    if(R_FAILED(rc=earlyIoctl(map,0xc0200104,&alloc,sizeof alloc))) return rc;
+    armDCacheFlush(earlyPage,sizeof earlyPage);
+    *stage=7;
+    if(R_FAILED(rc=svcSetMemoryAttribute(earlyPage,sizeof earlyPage,8,8))) return rc;
+    struct {u32 id,handle;} identity={0,create.handle};
+    *stage=8;
+    if(R_FAILED(rc=earlyIoctl(map,0xc008010e,&identity,sizeof identity))) return rc;
+    *stage=9;
+    if(R_FAILED(rc=earlyOpen("/dev/nvhost-vic",&vic))) return rc;
+    u32 sync[2]={0,0};
+    *stage=10;
+    if(R_FAILED(rc=earlyIoctl(vic,0xc0080002,sync,sizeof sync))) return rc;
+    *stage=11;
+    if(R_FAILED(rc=earlyIoctl(vic,0x40044801,&map,sizeof map))) return rc;
+    u32 timeout=1000;
+    *stage=12;
+    if(R_FAILED(rc=earlyIoctl(vic,0x40040007,&timeout,sizeof timeout))) return rc;
+    *stage=13;
+    struct {u32 count,reserved,compressed,handle,address;} pin={
+        .count=1,.handle=create.handle,.address=~0u};
+    rc=earlyIoctl(vic,0xc0140009,&pin,sizeof pin);
+    if(R_SUCCEEDED(rc)) *address=pin.address;
+    return rc;
+}
+static void earlyGuard(Service *ctl) {
+    u32 address=~0u,stage=0;
+    const Result rc=reserveZero(&address,&stage);
+    // Closing the dedicated session drops all its device and memory handles.
+    if((R_FAILED(rc) || address!=0) && serviceIsActive(&earlyNv)) serviceClose(&earlyNv);
+    const struct {u32 result,address,stage;} report={rc,address,stage};
+    serviceDispatchIn(ctl,38,report);
+}
+static bool wake(Service *guard, u64 version) {
+    const struct {u64 version,abi;} req={version,OMNI_LAUNCH_ABI};
+    u32 ack=0;
+    return R_SUCCEEDED(serviceDispatchInOut(guard,0,req,ack)) && ack==OMNI_LAUNCH_ABI;
+}
+static int session(Service *guard) {
+    u64 version=0;
+    _Static_assert(sizeof(OMNI_VERSION)<=8,"version");
+    memcpy(&version,OMNI_VERSION,sizeof(OMNI_VERSION));
+    // A rapid off/on can overlap C dropping its old control connection.
+    for(int n=0;!wake(guard,version);++n) {
+        if(n>=100) return 1;
+        svcSleepThread(20000000);
+    }
+    // C may wait up to two minutes for HOME before admitting the recorder.
+    Service ctl={0};
+    bool active=false;
+    int result=1;
+    for(unsigned n=0;active || n<7200;++n) {
+        if(!active && wake(guard,0)) break; // rejected, e.g. capture conflict
+        if(serviceIsActive(&ctl) || connectReady(&ctl,"omrec")) {
+            u32 request=0;
+            if(R_FAILED(serviceDispatchOut(&ctl,37,request))) {
+                serviceClose(&ctl);
+                if(active) break;
+            } else if(request) {
+                if(!active && request==1) earlyGuard(&ctl);
+                active=true;
+                result=0;
+                if((request&255)>=22 && (request&255)<=42) lend(ctl,request);
+            } else if(active) break;
+        }
+        svcSleepThread(20000000);
+    }
+    if(serviceIsActive(&ctl)) serviceClose(&ctl);
+    return result;
+}
+int main(void) {
+    Service guard={0};
+    for(int n=0;n<500;++n) {
+        if(connectReady(&guard,OMNI_LAUNCH_SERVICE)) {
+            int result=session(&guard);
+            if(serviceIsActive(&earlyNv)) serviceClose(&earlyNv);
+            serviceClose(&guard);
+            return result;
+        }
+        svcSleepThread(20000000);
+    }
+    return 1;
 }

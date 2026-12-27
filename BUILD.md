@@ -19,13 +19,13 @@ The build copies the required Atmosphère libraries into `libraries/` and patche
 
 ## Output
 
-`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.64-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. Only the launcher starts automatically.
+`package.py` checks module identities, versions, the boot flag, overlay metadata and translation consistency. It writes an **uncompressed folder** next to the checkout, currently `OmniRec-v0.9.76-23.6.0/`. The root contains `atmosphere/`, `config/` and `switch/`. C starts before HOME to monitor mapping queries. B's boot flag controls whether the recording module starts automatically.
 
 | Component | Program ID | Role |
 | --- | --- | --- |
 | `stratosphere/sys-omnirec` | `420000000524543A` | Capture, H.264 encoding, audio timing, file writing, shortcuts and IPC |
-| `launcher` | `420000000524543B` | Startup checks, core launch and on-screen indicators outside the menu |
-| `donor` | `420000000524543C` | Temporary transfer memory during capture |
+| `launcher` | `420000000524543C` | Startup checks, core launch and on-screen indicators outside the menu |
+| `donor` | `420000000524543B` | Managed session and temporary transfer memory during capture |
 | `overlay` | Loaded by Ultrahand | Recording controls, settings and history |
 
 ## Host tests

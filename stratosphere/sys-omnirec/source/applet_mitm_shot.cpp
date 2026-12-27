@@ -165,6 +165,9 @@ namespace ams::mitm::applet {
         NoteThread(std::addressof(g_input_thread));
     }
 
+    u64 HomeButtonTick() { return g_home_button_tick.load(std::memory_order_relaxed); }
+    void ConsumeHomeButton() { g_home_button_tick.exchange(0,std::memory_order_relaxed); }
+
     bool HomeButtonRecent(u32 within_ms) {
         const u64 t = g_home_button_tick.load(std::memory_order_relaxed);
         if (t == 0 || within_ms == 0) { return false; }

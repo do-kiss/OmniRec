@@ -1,4 +1,5 @@
 #include "hooks.hpp"
+#include "loan_protocol.h"
 /*
  * M97: "omrec", the control service the OmniRec overlay talks to.
  *
@@ -82,10 +83,11 @@ namespace ams::mitm::applet {
     AMS_SF_METHOD_INFO(C, H, 3, Result, SetAppExcluded, (u64 program_id, u8 excluded), (program_id, excluded)) \
     AMS_SF_METHOD_INFO(C, H, 4, Result, SetScreenOff, (u8 on), (on)) \
     AMS_SF_METHOD_INFO(C, H, 5, Result, SetStreamVolume, (u32 percent), (percent)) \
-    AMS_SF_METHOD_INFO(C, H, 10, Result, Donate, (u64 size, sf::CopyHandle &&tmem), (size, std::move(tmem))) \
-    AMS_SF_METHOD_INFO(C, H, 11, Result, DonateFailed, (u32 rc), (rc)) \
-    AMS_SF_METHOD_INFO(C, H, 12, Result, Donate2, (u64 size, u64 nv_size, sf::CopyHandle &&tmem, sf::CopyHandle &&nv_tmem), (size, nv_size, std::move(tmem), std::move(nv_tmem))) \
+    AMS_SF_METHOD_INFO(C, H, 11, Result, DonateFailed, (u32 request, u32 rc), (request, rc)) \
+    AMS_SF_METHOD_INFO(C, H, 12, Result, Donate2, (OmniLoan loan, sf::CopyHandle &&tmem, sf::CopyHandle &&nv_tmem), (loan, std::move(tmem), std::move(nv_tmem))) \
     AMS_SF_METHOD_INFO(C, H, 13, Result, GetDonorCap, (sf::Out<u32> out_mb), (out_mb)) \
+    AMS_SF_METHOD_INFO(C, H, 38, Result, ReportGuard, (u32 result, u32 address, u32 stage), (result,address,stage)) \
+    AMS_SF_METHOD_INFO(C, H, 37, Result, SessionRequest, (sf::Out<u32> out), (out)) \
     AMS_SF_METHOD_INFO(C, H, 36, Result, MenuPixels, (u32 right, const sf::InBuffer &pixels), (right,pixels)) \
     AMS_SF_METHOD_INFO(C, H, 35, Result, AttachController, (sf::Out<u32> out, u32 abi), (out,abi)) \
     AMS_SF_METHOD_INFO(C, H, 34, Result, CaptureMapping, (sf::Out<u32> out, u64 pad), (out,pad)) \

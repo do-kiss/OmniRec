@@ -288,7 +288,7 @@ namespace ams::mitm::applet {
                 char tag[48];
                 std::snprintf(tag, sizeof(tag), "setPreallocatedBuffer#%u slot %d", per, pslot);
                 LogGraphicBuffer(tag, gb);
-                if (album) { CaptureAppletSurface(gb, pslot); } else { CaptureGameSurface(gb, pslot); }
+                if (album) { CaptureAppletSurface(gb, pslot); } else { CaptureGameSurface(gb, pslot, ci.process_id.value); }
             } else {
                 LogLine("    (no NvGraphicBuffer magic found in %zu-byte parcel)", parcel_in.GetSize());
             }
@@ -528,7 +528,7 @@ namespace ams::mitm::applet {
                 case 0x010000000000002D: return "vi";
                 case 0x0100000000000036: return "grc";
                 case 0x420000000524543A: return "OmniRec";
-                case 0x420000000524543B: return "omnirec-launch";
+                case 0x420000000524543C: return "omnirec-launch";
                 default: return nullptr;
             }
         }
@@ -578,47 +578,19 @@ namespace ams::mitm::applet {
             else if (len > 0) { LogLine("process memory (KB, change since the first look):%s", line); }
         }
 
-        /* v0.7.16: what an application left behind. pm starts the next one
-         * only once every resource of the Application group is back to 0 and
-         * its memory is 0 (or the 96 MB of gameplay recording) - it waits in
-         * a loop, and every pm call waits with it (Kingdom Hearts' launcher
-         * quitting into the game hung the console there). The memory comes
-         * from the kernel (no pm, so it cannot hang); the group's counters
-         * from pm, once, right away. Then the memory every 250 ms for 3 s. */
-        void LogAppLeftovers() {
-            u64 mem = 0;
-            static_cast<void>(svc::GetSystemInfo(std::addressof(mem), svc::SystemInfoType_UsedPhysicalMemorySize, svc::InvalidHandle, svc::PhysicalMemorySystemInfo_Application));
-            LogLine("app left: Application memory in use %llu KB (pm starts the next app at 0 or 98304 KB)", static_cast<unsigned long long>(mem / 1024));
-            static constexpr struct { svc::LimitableResource r; const char *name; } Res[] = {
-                { svc::LimitableResource_PhysicalMemoryMax, "memory" }, { svc::LimitableResource_ThreadCountMax, "threads" },
-                { svc::LimitableResource_EventCountMax, "events" }, { svc::LimitableResource_TransferMemoryCountMax, "transfer memories" },
-                { svc::LimitableResource_SessionCountMax, "sessions" },
-            };
-            char line[256];
-            int len = 0;
-            for (const auto &e : Res) {
-                u64 cur = 0, lim = 0;
-                const Result rc = ::ams::pm::dmnt::AtmosphereGetCurrentLimitInfo(std::addressof(cur), std::addressof(lim), ::ams::pm::ResourceLimitGroup_Application, e.r);
-                if (len < static_cast<int>(sizeof(line)) - 48) {
-                    if (R_SUCCEEDED(rc)) { len += std::snprintf(line + len, sizeof(line) - len, " %s %llu;", e.name, static_cast<unsigned long long>(e.r == svc::LimitableResource_PhysicalMemoryMax ? cur / 1024 : cur)); }
-                    else { len += std::snprintf(line + len, sizeof(line) - len, " %s rc=0x%x;", e.name, rc.GetValue()); }
-                }
+        // Sample from the kernel without a process walk, synchronous PM
+        // resource queries or a three-second sleep on the app watcher.
+        void LogExitMemory(u64 elapsed) {
+            u64 mem=0;
+            if(R_SUCCEEDED(svc::GetSystemInfo(std::addressof(mem), svc::SystemInfoType_UsedPhysicalMemorySize,
+                                              svc::InvalidHandle, svc::PhysicalMemorySystemInfo_Application))) {
+                LogLine("app left: +%llu ms Application memory %llu KB",
+                        static_cast<unsigned long long>(elapsed),static_cast<unsigned long long>(mem/1024));
             }
-            LogLine("app left: Application group still holds (memory in KB):%s", line);
-            u64 prev = mem;
-            for (u32 i = 0; i < 12; ++i) {
-                os::SleepThread(TimeSpan::FromMilliSeconds(250));
-                static_cast<void>(svc::GetSystemInfo(std::addressof(mem), svc::SystemInfoType_UsedPhysicalMemorySize, svc::InvalidHandle, svc::PhysicalMemorySystemInfo_Application));
-                if (mem != prev) {
-                    LogLine("app left: +%u ms Application memory %llu KB", (i + 1) * 250, static_cast<unsigned long long>(mem / 1024));
-                    prev = mem;
-                }
-            }
-            LogLine("app left: after 3 s Application memory %llu KB", static_cast<unsigned long long>(mem / 1024));
         }
 
         void AppWatchThread(void *) {
-            u64 last = ~UINT64_C(0);
+            u64 last = ~UINT64_C(0), exitTick=0;
             const bool info_ok = [] { SmUse sm_pm; return R_SUCCEEDED(::pminfoInitialize()); }();
             for (;;) {
                 os::ProcessId pid{};
@@ -638,8 +610,17 @@ namespace ams::mitm::applet {
                             static_cast<unsigned long long>(tid), g_app_excluded.load() ? " (EXCLUDED)" : "");
                     const bool app_left = now == 0 && last != 0 && last != ~UINT64_C(0);
                     last = now;
-                    LogProcessMemory(now);
-                    if (app_left) { LogAppLeftovers(); }
+                    if(app_left) {
+                        exitTick=armGetSystemTick();
+                        LogExitMemory(0);
+                    } else {
+                        exitTick=0;
+                        LogProcessMemory(now);
+                    }
+                }
+                if(exitTick) {
+                    const u64 elapsed=armTicksToNs(armGetSystemTick()-exitTick)/1000000;
+                    if(elapsed>=3000) { LogExitMemory(elapsed); exitTick=0; }
                 }
                 os::SleepThread(TimeSpan::FromMilliSeconds(100));
             }

@@ -18,8 +18,9 @@ body+=text[text.index("        void syncClock"):text.index("        void AppendT
 body+='''
         void AppendToLog(const char *data,size_t n) {files.at(LogPath).append(data,n);}
         unsigned g_held_dropped=0;
-        bool Quiet(){return false;}
-        bool StreamQuiet(){return false;}
+        bool streaming=false;
+        bool Quiet(){return streaming;}
+        bool StreamQuiet(){return streaming;}
         u64 g_held_tick=0,GameFlushNs=60000000000ULL;
 '''
 body+=text[text.index("        constexpr size_t HeadKeep"):text.index("    constinit bool g_release_mode")]
@@ -61,18 +62,35 @@ int main(){
     ticks+=3000000000;
     LogLine("after midnight");
     assert(files.at(first).find("[00:00:01]")!=std::string::npos);
+    // Replay an uninterrupted source setup burst larger than the old 12 KiB.
+    streaming=true;
+    for(unsigned i=0;i<140;++i) LogLine("burst=%03u %064u",i,i);
+    assert(!g_held_dropped && g_defer_len>12288);
+    LogPressureCheck();
+    assert(!g_defer_len && files.at(first).find("burst=139")!=std::string::npos);
+    streaming=false;
     LogDefer(true);LogLine("buffered");LogEnable(false);
     auto old=files.at(first);
     assert(old.find("buffered")!=std::string::npos);
     LogLine("off");LogMark("off");LogSyncClock();
     assert(old==files.at(first));
-    assert(LogEnable(true));LogLine("resume");LogEndSession();
+    assert(LogEnable(true));LogLine("resume");
+    LogDefer(true);
+    for(unsigned i=0;i<500;++i){LogLine("batch %u",i);LogPressureCheck();}
+    LogBeginDrain();LogLine("ignore this");LogLine("unload: finished");LogEndSession();
+    assert(files.at(first).find("batch 499")!=std::string::npos && files.at(first).find("batch 0")!=std::string::npos);
+    assert(files.at(first).find("ignore this")==std::string::npos && files.at(first).find("unload: finished")!=std::string::npos);
     assert(files.size()==1 && files.at(first).find("resume")!=std::string::npos);
     old=files.at(first);
     LogSession(true);LogMark("new");LogEndSession();
     assert(files.size()==2 && old==files.at(first));
     assert(files.at("sdmc:/config/OmniRec/log/OmniRec_2026-12-18_23-59-58_001.txt").find("new")!=std::string::npos);
     LogSession(false);LogLine("off");LogEndSession();assert(files.size()==2);
+    LogSession(true);LogBeginDrain();LogLine("unload: waiting");LogSession(true);
+    LogLine("reopened");LogEndSession();
+    assert(files.size()==4);
+    assert(files.at("sdmc:/config/OmniRec/log/OmniRec_2026-12-18_23-59-58_002.txt").find("unload: waiting")!=std::string::npos);
+    assert(files.at("sdmc:/config/OmniRec/log/OmniRec_2026-12-18_23-59-58_003.txt").find("reopened")!=std::string::npos);
 }
 '''
 with tempfile.TemporaryDirectory() as d:

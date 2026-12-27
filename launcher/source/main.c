@@ -140,9 +140,8 @@ finish:
 
 void Launcher(bool warm);
 bool Running(u64 tid);
-void ConnectMappingService(void);
+bool ConnectMappingService(void);
 void ReportMappingProbe(Service *service);
-bool MappingSessionActive(void);
 int RunController(u64 expected,bool warm) {
     const u64 core=0x420000000524543Aull;
     // A may already have committed to unregistering. Allow one cold
@@ -174,6 +173,15 @@ int RunController(u64 expected,bool warm) {
                 serviceClose(&ctl);
                 break;
             }
+            // Install the live query path before changing the mapping. The
+            // control service serializes mapping queries with command 25.
+            if(!Running(0x420000000524543Bull)) { serviceClose(&ctl); break; }
+            if(!ConnectMappingService()) {
+                // Never change Capture while HOME queries have no path to A.
+                serviceClose(&ctl);
+                svcSleepThread(25000000);
+                continue;
+            }
             const u32 enable=1;
             u32 refused=1;
             const Result rc=serviceDispatchInOut(&ctl,25,enable,refused);
@@ -184,17 +192,11 @@ int RunController(u64 expected,bool warm) {
         svcSleepThread(25000000);
     }
     if(!enabled) return 1;
-    ConnectMappingService();
     ReportMappingProbe(&ctl);
     for(;;) {
         u32 state=0;
         if(R_FAILED(serviceDispatchOut(&ctl,27,state))) break;
-        if(!state) {
-            if(!MappingSessionActive()) break;
-            // Keep serving the existing HOME session without starting the HUD.
-            svcSleepThread(200000000);
-            continue;
-        }
+        if(!state) break;
         ReportMappingProbe(&ctl);
         if(state==2) showHud();
         svcSleepThread(50000000);

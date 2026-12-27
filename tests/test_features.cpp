@@ -1,4 +1,5 @@
 #include "menu.hpp"
+#include "capture_policy.hpp"
 #include "record_hold.hpp"
 #include <cassert>
 #include <cstdio>
@@ -174,7 +175,68 @@ void simulate(unsigned rate) {
         push({0x52544653,2,8,48000,2,0,192000/rate,0,f},pcm);
     }
     assert(r.close());
+    assert(r.metrics.frames==uint64_t(rate)*8*3600 && !r.metrics.gapCount);
     assert(r.sink.files>6 && r.sink.files<17);
     printf("8h simulated %u FPS: %u segments, %llu bytes counted\n",rate,r.sink.files,(unsigned long long)r.sink.total);
 }
-int main(){ controls(); simulate(30); simulate(60); }
+void capturePolicy() {
+    using namespace omnirec::capture;
+    static_assert(IdleNs==2000000000ULL);
+    static_assert(loanLimit(720,~0u,false)==30);
+    static_assert(loanLimit(1080,Size720,false)==30);
+    static_assert(loanLimit(1080,~0u,true)==30);
+    static_assert(loanLimit(1080,Size1080,true)==42);
+    static_assert(loanLimit(1080,~0u,false)==42);
+    static_assert(handheldCrop(160,160,Size720,true,30000000));
+    static_assert(!handheldCrop(160,161,Size720,true,30000000));
+    static_assert(!handheldCrop(160,160,Size720,true,500000000));
+    static_assert(!handheldCrop(160,160,Size1080,true,30000000));
+    static_assert(!handheldCrop(160,160,Size720,false,30000000));
+    PinRetry pin{};
+    uint64_t tick=100;
+    for(auto wait:{50u,250u,1000u,3000u,3000u}) {
+        assert(pin.ready(tick));
+        pin.fail(tick);
+        tick+=uint64_t(wait)*1000000;
+        assert(!pin.ready(tick-1) && pin.ready(tick));
+    }
+    pin.success();
+    assert(!pin.consecutive && pin.ready(0));
+    static_assert(returningFromAlbum(true,183,true,false));
+    static_assert(!returningFromAlbum(false,182,true,false));
+    static_assert(!returningFromAlbum(true,0,true,false));
+    static_assert(!returningFromAlbum(true,183,false,false));
+    static_assert(!returningFromAlbum(true,183,true,true));
+    HomeProbe probe{};
+    assert(probe.due(0,145,0));
+    probe.missed(0,145,0);
+    assert(!probe.due(999999999,145,0));
+    assert(probe.due(1000000000,145,0));
+    probe.missed(1000000000,145,0);
+    assert(!probe.due(2999999999,145,0));
+    assert(probe.due(1000000001,145,42));
+    assert(probe.due(1000000001,146,0));
+    assert(probe.due(1000000001,0,0));
+    probe.missed(3000000000ull,145,0);
+    assert(!probe.due(5999999999ull,145,0));
+    assert(probe.due(6000000000ull,145,0));
+    probe.missed(6000000000ull,145,0);
+    assert(probe.due(9000000000ull,145,0));
+    AlbumRecovery r{};
+    assert(!r.ready(1,100,true,350));
+    assert(!r.ready(1,100000099,true,350));
+    assert(r.ready(1,100000100,true,350));
+    assert(!r.ready(2,500000100,true,350));
+    assert(!r.ready(2,750000100,false,350));
+    assert(!r.ready(2,1000000100,true,350));
+    assert(!r.ready(2,1250000100,true,320));
+    assert(!r.ready(2,1500000100,true,52));
+    assert(!r.ready(2,1750000100,true,150));
+    assert(!r.ready(2,1900000100,true,151));
+    assert(r.ready(2,2000000100,true,151));
+    nxrec::Recorder::Metrics m{};
+    m.frame(10000);m.frame(259999);m.frame(509999);m.frame(6800000);
+    assert(m.frames==4 && m.gapCount==2 && m.maxGapUs==6290001);
+    puts("Album recovery, 720p and 1080p budgets, idle release and gap statistics OK");
+}
+int main(){ capturePolicy(); controls(); simulate(30); simulate(60); }

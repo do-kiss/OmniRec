@@ -5,6 +5,10 @@ py=${PYTHON:-python3}
 "$py" test.py
 "$py" gap.py
 "$py" audio_fallback.py
+"$py" pin_retry.py
+"$py" early_guard.py
+"$py" frame_copy.py
+"$py" home_resync.py
 c++ -O2 -std=c++20 -I../stratosphere/sys-omnirec/source -I../overlay/source test_features.cpp -o test_features
 ./test_features
 "$py" storage.py
@@ -13,6 +17,7 @@ c++ -O2 -std=c++20 -I../stratosphere/sys-omnirec/source -I../overlay/source test
 "$py" capture_button.py
 "$py" mapping_probe.py
 "$py" resident.py
+"$py" managed_session.py
 "$py" bar_labels.py
 if [ -f ../stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp ]; then
     "$py" hot_update.py

@@ -23,6 +23,8 @@ int main(int argc,char**) {
     r.mp4=r.sink.mp4=argc>1;
     static uint8_t buf[0x220000];
     for(unsigned i=0;i<360;i++) {
+        using Metric=nxrec::Recorder::Metrics;
+        r.metrics.scene=i<=120?Metric::Home:i<=240?Metric::Album:Metric::Game;
         uint64_t us=10000000+i*1000000ULL/60;
         auto packet=[&](nxrec::Header h) {
             assert(r.receive(reinterpret_cast<uint8_t*>(&h),sizeof h,us));
@@ -39,4 +41,17 @@ int main(int argc,char**) {
         packet({0x52544653,2,2,1280,720,0,len,0,i});
     }
     assert(r.close());
+    assert(r.metrics.frames==360 && !r.metrics.gapCount);
+    assert(r.metrics.audioFrames==288000 && r.metrics.endDeltaMs()==0);
+    auto &m=r.metrics;
+    assert(m.received[0]==96000 && !m.received[1] && m.received[2]==95200);
+    assert(m.padding[1]>90000 && m.padding[1]+m.padding[2]==m.padded && !m.padding[3]);
+    assert(!m.zeroFrames[2] && !m.zeroFrames[1]);
+    uint8_t zero[401]{};
+    m.input(zero+1,400);m.input(zero,400);
+    assert(m.longestZero[2]==200);
+    m.pad(48,m.lastFrameUs+250000);
+    m.input(zero,400);
+    assert(m.padding[3]==48 && m.zeroFrames[2]==300 && m.longestZero[2]==200);
+    assert(r.metrics.padded>=96000 && r.metrics.padded<98000);
 }

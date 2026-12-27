@@ -1,4 +1,8 @@
 #include "applet_mitm_donor.hpp"
+#include "applet_mitm_net.hpp"
+#include "drain.hpp"
+#include "capture_policy.hpp"
+#include "hooks.hpp"
 #include "applet_mitm_control.hpp"
 #include "applet_mitm_sm.hpp"
 #include "applet_mitm_log.hpp"
@@ -11,7 +15,7 @@ namespace ams::mitm::applet {
 
     namespace {
 
-        constexpr u64 DonorProgramId = 0x420000000524543Cull;
+        constexpr u64 DonorProgramId = 0x420000000524543Bull;
 
         constinit os::SdkMutex g_lock;
         /* 0 waiting, 1 memory handed over, 2 the donor could not get any */
@@ -26,29 +30,15 @@ namespace ams::mitm::applet {
         constinit std::atomic<bool> g_mapped{false}, g_web_busy{false};
         constinit void *g_addr = nullptr;
 
-        /* v0.7.10: pm:shell stays open while the donor lives - opening it
-         * to terminate took 180 ms of test18's race against the browser, and
-         * the donor owns the memory until it exits */
-        constinit bool g_pmshell_open = false;
-
-        void TerminateDonor() {
-            /* an nvdrv transfer memory the engines never took */
+        // IPC callbacks cannot take g_lock: the video thread waits under it.
+        // A sequence number rejects late loans after timeout or cancellation.
+        constinit os::SdkMutex loanLock;
+        constinit std::atomic<u32> loanRequest{1};
+        constinit u32 sequence=0;
+        void ReleaseLoan() {
             if (g_nv_handle != os::InvalidNativeHandle) { os::CloseNativeHandle(g_nv_handle); g_nv_handle = os::InvalidNativeHandle; }
-            if (g_pid == 0) { return; }
-            ::Result rc = 0;
-            if (g_pmshell_open) {
-                rc = ::pmshellTerminateProcess(g_pid);
-            } else {
-                SmUse sm_pm;
-                const ::Result r0 = ::pmshellInitialize();
-                rc = R_SUCCEEDED(r0) ? ::pmshellTerminateProcess(g_pid) : r0;
-                if (R_SUCCEEDED(r0)) { ::pmshellExit(); }
-            }
-            if (g_pmshell_open) { ::pmshellExit(); g_pmshell_open = false; }
-            LogLine("donor: pid %llu terminated rc=0x%x", static_cast<unsigned long long>(g_pid), rc);
             g_pid = 0;
         }
-
     }
 
     constinit std::atomic<bool> g_applet_needs_memory{false};
@@ -286,7 +276,7 @@ namespace ams::mitm::applet {
         alignas(os::ThreadStackAlignment) constinit u8 g_watch_stack[8_KB];
         constinit os::ThreadType g_watch_thread;
         constinit u64 g_trigger_ns = 0;
-        constinit std::atomic<u64> g_hold_until_ns{0};
+        constinit std::atomic<u64> g_hold_until_ns{0},g_album_until_ns{0},g_outgoing_album{0};
         /* v0.7.17: when the Applet pool last jumped by 16 MB or more without
          * us (OfflineWeb starting, its menu, going back to the title list:
          * 287 -> 457 -> 297 within a second, twice over on the way out), and
@@ -468,10 +458,43 @@ namespace ams::mitm::applet {
      * Super Mario 3D All-Stars' OfflineWeb peaks ~1 s after it starts and
      * settles ~0.5 s later; the full 4-5 s was the longest part of the wait
      * for the picture after each game started */
+    bool AlbumHoldPending() {
+        const u64 hold=g_hold_until_ns.load();
+        return hold && hold==g_album_until_ns.load();
+    }
+
     bool AppletHoldActive() {
         const u64 now = armTicksToNs(armGetSystemTick());
         const u64 until = g_hold_until_ns.load(std::memory_order_relaxed);
-        if (now >= until) { return false; }
+        if (now >= until) {
+            // Do not replay HOME presses made during the outgoing applet's
+            // protected interval when it takes the full timeout to terminate.
+            if(until && until==g_album_until_ns.load()) {
+                u64 expected=until;
+                if(g_hold_until_ns.compare_exchange_strong(expected,0)) ConsumeHomeButton();
+            }
+            return false;
+        }
+        // Only an outgoing Album/hbmenu is eligible. An incoming applet,
+        // game exit or web launch still gets the full protected interval.
+        if(until==g_album_until_ns.load()) {
+            static omnirec::capture::AlbumRecovery recovery{};
+            os::ProcessId album{};
+            if(g_pmdmnt_rc!=0) { recovery={}; return true; }
+            const auto status=::ams::pm::dmnt::GetProcessId(&album,ncm::ProgramId{0x010000000000100Dull});
+            const bool gone=::ams::pm::ResultProcessNotFound::Includes(status);
+            // A second hbmenu can open before HOME settles. Require proof
+            // that this is a different process and has already presented.
+            const bool replaced=R_SUCCEEDED(status) && album.value && album.value!=g_outgoing_album.load()
+                            && album.value==g_applet_target_pid.load() && album.value==g_present_pid.load();
+            const bool safe=(gone || replaced) && !g_mapped && !g_web_busy && !WebAppletRunning();
+            if(!recovery.ready(until,now,safe,safe?AppletFreeMb():0)) return true;
+            u64 token=until;
+            if(!g_hold_until_ns.compare_exchange_strong(token,0)) return true;
+            ConsumeHomeButton();
+            LogLine("capture: Album closed, pool stable after %llu ms", (now+5'000'000'000ull-until)/1000000);
+            return false;
+        }
         /* counted from the first look at this hold - later, never sooner */
         static u64 s_until = 0, s_start = 0, s_prev_mb = 0, s_stable_ns = 0, s_app = 0;
         if (until != s_until) { s_until = until; s_start = now; s_prev_mb = 0; s_stable_ns = 0; s_app = g_app_pid.load(std::memory_order_relaxed); }
@@ -545,15 +568,23 @@ namespace ams::mitm::applet {
                 static_cast<unsigned long long>((armTicksToNs(armGetSystemTick()) - t0) / 1000000));
     }
 
-    void PrepareForHomeMenu() {
+    void PrepareForHomeMenu(bool albumExit) {
         const u64 t0 = armTicksToNs(armGetSystemTick());
         /* Keep engines from remounting the donor while SwitchU / Album inits.
          * Viewer may still be connected; without this hold RunVicBlit sets up
          * again immediately and the first Album launch OOMs. */
-        g_hold_until_ns.store(t0 + 5'000'000'000ull, std::memory_order_relaxed);
+        const u64 until=t0+5'000'000'000ull;
+        if(albumExit) {
+            u64 before=g_hold_until_ns.load();
+            if(before<=t0) {
+                g_outgoing_album=g_live_pid.load();
+                g_album_until_ns=until;
+                g_hold_until_ns.compare_exchange_strong(before,until);
+            }
+        } else g_hold_until_ns=until;
         g_trigger_ns = t0;
         g_applet_needs_memory.store(true, std::memory_order_relaxed);
-        LogLine("home: detach-on-home - release capture memory for home menu (no engine re-setup for 5 s)");
+        LogLine("capture: returning memory for HOME (%s)",albumExit?"checking pool stability":"protected transition");
     }
 
     void StartAppletWatch() {
@@ -567,11 +598,21 @@ namespace ams::mitm::applet {
         NoteThread(std::addressof(g_watch_thread));
     }
 
-    void DonorAccept(u64 size, os::NativeHandle tmem) {
-        if (g_state.load() != 0 || g_handle != os::InvalidNativeHandle) { os::CloseNativeHandle(tmem); return; }
-        g_handle = tmem;
-        g_size = size;
-        g_state.store(1);
+    u32 DonorRequest() { return loanRequest.load(); }
+
+    bool DonorAccept(u32 request,u64 size,os::NativeHandle tmem,u64 nvSize,os::NativeHandle nv) {
+        std::scoped_lock lk(loanLock);
+        const auto mb=request&255u;
+        if(mb<22 || mb>42 || request!=loanRequest || nvSize!=0x40000 ||
+           size<(22ull<<20)-nvSize || size>(u64(mb)<<20)-nvSize ||
+           g_handle!=os::InvalidNativeHandle || g_nv_handle!=os::InvalidNativeHandle) return false;
+        g_handle=tmem;
+        g_size=size;
+        g_nv_handle=nv;
+        g_nv_size=nvSize;
+        loanRequest=1;
+        g_state=1;
+        return true;
     }
 
     void DonorAcceptNv(u64 size, os::NativeHandle tmem) {
@@ -589,7 +630,10 @@ namespace ams::mitm::applet {
         return true;
     }
 
-    void DonorFailed(u32 rc) {
+    void DonorFailed(u32 request,u32 rc) {
+        std::scoped_lock lk(loanLock);
+        if(request==1 || request!=loanRequest) return;
+        loanRequest=1;
         g_fail_rc = rc;
         g_state.store(2);
     }
@@ -717,12 +761,22 @@ namespace ams::mitm::applet {
     bool DonorObtain(uintptr_t *out_addr, size_t *out_size) {
         g_donor_change_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed);   /* its heap comes before the map */
         /* Cap + SwitchU headroom wait outside g_lock (can sleep many seconds). */
-        u32 ask_cap = FullDonorMb;
+        const auto lock=g_size_lock.load();
+        os::ProcessId app{};
+        const bool homeOnly=g_pmdmnt_rc==0 && ::ams::pm::ResultProcessNotFound::Includes(
+            ::ams::pm::dmnt::GetApplicationProcessId(&app));
+        const u64 tick=g_queue_tick.load();
+        const bool handheld=tick && omnirec::capture::handheldCrop(app.value,g_present_pid.load(),
+            g_queue_crop_wh.load(),g_queue_crop_origin0.load(),armTicksToNs(armGetSystemTick()-tick));
+        const bool compact=homeOnly || handheld || (app.value && app.value==g_small_game_pid.load());
+        if(handheld) LogLine("capture: initial budget from current game crop 1280x720");
+        const u32 limit=omnirec::capture::loanLimit(omnirec::resolution(omnirec::liveSettings()),lock,compact);
+        u32 ask_cap = limit;
         {
             const u64 free_mb = AppletFreeMb();
             const Beside &beside = BesideNow(free_mb);
             const u64 room = free_mb > beside.take_mb ? free_mb - beside.take_mb : 0;
-            ask_cap = room >= FullDonorMb ? FullDonorMb : (room >= MinDonorMb ? static_cast<u32>(room) : MinDonorMb);
+            ask_cap = room >= limit ? limit : (room >= MinDonorMb ? static_cast<u32>(room) : MinDonorMb);
         }
         bool need_headroom = false;
         {
@@ -777,13 +831,13 @@ namespace ams::mitm::applet {
             /* v0.7.14: beside a big applet (System Settings: the pool at 413
              * of 500 MB without us) the HOME menu streams on a smaller donor,
              * leaving the margin free (test5: 41 MB left 46 - the stream stopped) */
-            u32 cap = FullDonorMb;
+            u32 cap = limit;
             {
                 const u64 free_mb = AppletFreeMb();
                 const Beside &beside = BesideNow(free_mb);
                 const u64 room = free_mb > beside.take_mb ? free_mb - beside.take_mb : 0;
-                cap = room >= FullDonorMb ? FullDonorMb : (room >= MinDonorMb ? static_cast<u32>(room) : MinDonorMb);
-                if (cap < FullDonorMb) {
+                cap = room >= limit ? limit : (room >= MinDonorMb ? static_cast<u32>(room) : MinDonorMb);
+                if (cap < limit) {
                     if (beside.what != nullptr) {
                         LogLine("donor: the Applet pool has %llu MB free - taking at most %u MB (%s is open: %llu MB are left beside it, the stream stops under %llu)",
                                 static_cast<unsigned long long>(free_mb), cap, beside.what,
@@ -793,23 +847,18 @@ namespace ams::mitm::applet {
                     }
                 }
             }
+            LogLine("capture: requested loan=%u MiB, preferred=%u MiB",cap,limit);
             g_cap_mb.store(cap, std::memory_order_relaxed);
-            {
-                SmUse sm_pm;
-                ::Result rc = ::pmshellInitialize();
-                if (R_FAILED(rc)) { LogLine("donor: pm:shell rc=0x%x", rc); HeadroomClear(); return false; }
-                const NcmProgramLocation loc = { .program_id = DonorProgramId, .storageID = NcmStorageId_None, .pad = {} };
-                u64 pid = 0;
-                rc = ::pmshellLaunchProgram(0, std::addressof(loc), std::addressof(pid));
-                LogLine("donor: launch rc=0x%x pid %llu", rc, static_cast<unsigned long long>(pid));
-                if (R_FAILED(rc)) { ::pmshellExit(); HeadroomClear(); return false; }
-                g_pmshell_open = true;   /* kept for TerminateDonor */
-                g_pid = pid;
-            }
-            for (int i = 0; i < 500 && g_state.load() == 0; ++i) { os::SleepThread(TimeSpan::FromMilliSeconds(10)); }
+            os::ProcessId donor{};
+            if (!Running(DonorProgramId,&donor)) { HeadroomClear(); return false; }
+            g_pid=donor.value;
+            loanRequest=(++sequence<<8)|cap;
+            for (int i=0;i<500 && g_state.load()==0 && !drain::closed;++i)
+                os::SleepThread(TimeSpan::FromMilliSeconds(10));
+            { std::scoped_lock lock(loanLock); loanRequest=1; }
             if (g_state.load() != 1) {
                 LogLine("donor: no memory (%s, rc=0x%x)", g_state.load() == 2 ? "the Applet pool refused every size" : "no answer in 5 s", g_fail_rc);
-                TerminateDonor();
+                ReleaseLoan();
                 HeadroomClear();
                 return false;
             }
@@ -818,7 +867,7 @@ namespace ams::mitm::applet {
             if (const Result rc = os::MapTransferMemory(std::addressof(g_addr), std::addressof(g_tmem), os::MemoryPermission_None); R_FAILED(rc)) {
                 LogLine("donor: map %llu MB rc=0x%x", static_cast<unsigned long long>(g_size >> 20), rc.GetValue());
                 os::DestroyTransferMemory(std::addressof(g_tmem));
-                TerminateDonor();
+                ReleaseLoan();
                 HeadroomClear();
                 return false;
             }
@@ -834,6 +883,8 @@ namespace ams::mitm::applet {
 
     void DonorRelease() {
         std::scoped_lock lk(g_lock);
+        const auto before=g_mapped ? AppletFreeMb() : 0;
+        const auto loan=g_mapped ? (g_size+g_nv_size)>>20 : 0;
         if (g_mapped) {
             /* Not os::UnmapTransferMemory: it aborts when the kernel refuses,
              * and it refuses while a device still maps the pages - nvservices
@@ -870,9 +921,24 @@ namespace ams::mitm::applet {
             LogLine("donor: memory unmapped%s", tries > 0 ? " (after waiting for nvservices)" : "");
             if (tries > 0) { LogLine("donor: waited %d ms", tries * 50); }
         }
-        TerminateDonor();
+        ReleaseLoan();
+        if(loan) {
+            // B retries heap shrink every 5 ms after the final handle closes.
+            // Never delay an active handoff to wait for unrelated pool users.
+            auto after=AppletFreeMb();
+            for(unsigned i=0; i<8 && before && after<before+loan && !NetClientPresent() && !drain::closed; ++i) {
+                os::SleepThread(TimeSpan::FromMilliSeconds(5));
+                after=AppletFreeMb();
+            }
+            if(before && after)
+                LogLine("capture: loan closed=%llu MiB pool_free=%llu->%llu MiB delta=%+lld MiB",
+                        (unsigned long long)loan,(unsigned long long)before,(unsigned long long)after,
+                        (long long)after-(long long)before);
+            else LogLine("capture: loan closed=%llu MiB pool sample unavailable",(unsigned long long)loan);
+        }
         g_donor_change_ns.store(armTicksToNs(armGetSystemTick()), std::memory_order_relaxed);
         LogDefer(false);
+        if(loan && !NetClientPresent()) LogWriteHeldNow();
     }
 
 }

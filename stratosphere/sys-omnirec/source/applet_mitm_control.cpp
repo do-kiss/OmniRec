@@ -102,6 +102,17 @@ namespace ams::mitm::applet {
                     out.SetValue(::omnirec::snapshot());
                     R_SUCCEED();
                 }
+                Result ReportGuard(u32 result,u32 address,u32 stage) {
+                    static constexpr const char *steps[]={"unknown","service","transfer","init","nvmap","create",
+                        "alloc","attributes","get_id","vic","syncpoint","bind","timeout","map"};
+                    LogLine("capture: early VIC guard stage=%s rc=%#x address=%#x held=%u",
+                            steps[stage<=13?stage:0],result,address,unsigned(!result && !address));
+                    R_SUCCEED();
+                }
+                Result SessionRequest(sf::Out<u32> out) {
+                    out.SetValue(::omnirec::sessionEnabled() ? DonorRequest() : 0);
+                    R_SUCCEED();
+                }
                 Result Shutdown() {
                     // ovl-sysmodules checks for PID exit. A busy session stays up.
                     ::omnirec::setBackground(0);
@@ -178,26 +189,20 @@ namespace ams::mitm::applet {
                 }
 
                 /* v0.7.10: the memory donor (applet_mitm_donor.hpp) */
-                Result Donate(u64 size, sf::CopyHandle &&tmem) {
-                    DonorAccept(size, tmem.GetOsHandle());
-                    tmem.Detach();
+                Result Donate2(OmniLoan loan,sf::CopyHandle &&tmem,sf::CopyHandle &&nv_tmem) {
+                    if(DonorAccept(loan.request,loan.size,tmem.GetOsHandle(),loan.nv_size,nv_tmem.GetOsHandle())) {
+                        tmem.Detach();
+                        nv_tmem.Detach();
+                    } else {
+                        // Fail this request promptly. DonorFailed ignores stale tokens.
+                        DonorFailed(loan.request,MAKERESULT(Module_Libnx,LibnxError_BadInput));
+                    }
                     R_SUCCEED();
                 }
-                /* v0.7.13: and the nvdrv session's transfer memory, from the
-                 * same Applet-pool heap - not 256 KB of our System group */
-                Result Donate2(u64 size, u64 nv_size, sf::CopyHandle &&tmem, sf::CopyHandle &&nv_tmem) {
-                    DonorAcceptNv(nv_size, nv_tmem.GetOsHandle());
-                    nv_tmem.Detach();
-                    DonorAccept(size, tmem.GetOsHandle());
-                    tmem.Detach();
+                Result DonateFailed(u32 request,u32 rc) {
+                    DonorFailed(request,rc);
                     R_SUCCEED();
                 }
-                Result DonateFailed(u32 rc) {
-                    DonorFailed(rc);
-                    R_SUCCEED();
-                }
-                /* v0.7.14: the most the donor may take (MB) - less than the usual
-                 * 42 while the HOME menu streams beside a big applet (Settings) */
                 Result GetDonorCap(sf::Out<u32> out_mb) {
                     /* While NeedHeadroom is set, this is the MB we asked SwitchU for
                      * (not shot_fails - overlay/app show that as screenshot failures). */

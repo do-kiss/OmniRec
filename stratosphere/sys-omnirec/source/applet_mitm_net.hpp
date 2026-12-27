@@ -40,7 +40,7 @@ namespace ams::mitm::applet {
     u32 NetIp();
 
     /* the transport functions, as the USB ones (applet_mitm_log.hpp) */
-    bool NetSendBuffer(const void *buf, size_t len);
+    bool NetSendBuffer(const void *buf, size_t len,u64 capturedUs=0);
     bool NetPostAsync(const void *buf, size_t len);
     bool NetWaitAsync(size_t *out_sent);
 
@@ -52,6 +52,9 @@ namespace ams::mitm::applet {
     /* v0.7 rate control: how much of the time since the last call the
      * sender spent writing to the network, in percent. Near 100 = the link
      * is full and frames are queueing. */
+    bool RecordingRoom();
     u32 NetBusyPercent();
+    bool TryExpandRecordingStage(u8 *base,size_t size);
+    void RecordingStage(u8 *base,size_t size);
 
 }

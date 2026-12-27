@@ -3,9 +3,9 @@ import struct, json
 base=Path(__file__).resolve().parent
 build=base
 modules={
-    '420000000524543C':build/'donor/omnirec-donor.nsp',
+    '420000000524543B':build/'donor/omnirec-donor.nsp',
     '420000000524543A':build/'stratosphere/sys-omnirec/out/nintendo_nx_arm64_armv8a/release/sys-omnirec.nsp',
-    '420000000524543B':build/'launcher/omnirec-launch.nsp',
+    '420000000524543C':build/'launcher/omnirec-launch.nsp',
 }
 version=(base/'VERSION').read_text().strip()
 major,minor,patch=map(int,version.split('.'))
@@ -35,6 +35,7 @@ def stage():
         assert b'omrec' in npdm and b'sftap' not in npdm
         write(f'atmosphere/contents/{title}/exefs.nsp',b)
     write('atmosphere/contents/420000000524543B/flags/boot2.flag',b'')
+    write('atmosphere/contents/420000000524543C/flags/boot2.flag',b'')
     launcher='420000000524543B'
     # ovl-sysmodules groups graceful services as Dynamic. Keep the no-kill
     # policy so a busy recorder can refuse shutdown.
@@ -69,6 +70,7 @@ def stage():
     digest=hashlib.sha256(json.dumps([codes,labels]).encode()).hexdigest()
     assert digest in (base/'launcher/source/hud_labels.h').read_text().splitlines()[0], 'Run assets/hud_labels.py'
     write('switch/.overlays/OmniRec.ovl',overlay)
-    assert list((out/'atmosphere/contents').glob('*/flags/boot2.flag'))==[out/'atmosphere/contents/420000000524543B/flags/boot2.flag']
+    assert set((out/'atmosphere/contents').glob('*/flags/boot2.flag'))=={
+        out/f'atmosphere/contents/420000000524543{suffix}/flags/boot2.flag' for suffix in 'BC'}
     print('Verified TIDs, boot flag, program names, IPC, version, ULTR, icon and NACP')
 stage()

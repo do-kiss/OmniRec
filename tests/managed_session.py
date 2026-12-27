@@ -1,0 +1,125 @@
+"""Simulate B's lifetime under the stock sysmodule manager and A's loan handshake."""
+from pathlib import Path
+import subprocess, tempfile
+root=Path(__file__).resolve().parents[1]
+src=root/'stratosphere/sys-omnirec/source'
+b=(root/'donor/source/main.c').read_text()
+a=(src/'applet_mitm_donor.cpp').read_text()
+session=b[b.index('static int session('):b.index('int main(void)')]
+accept=a[a.index('    u32 DonorRequest()'):a.index('    void DonorAcceptNv(')]
+failed=a[a.index('    void DonorFailed('):a.index('    bool DonorIdle()')]
+ctrl=(src/'applet_mitm_control.cpp').read_text()
+receiver=ctrl[ctrl.index('                Result Donate2('):ctrl.index('                Result DonateFailed(')]
+assert 'Donate2, (OmniLoan loan,' in (src/'applet_mitm_control.hpp').read_text()
+with tempfile.TemporaryDirectory() as tmp:
+    path=Path(tmp)
+    client=path/'client.c'
+    client.write_text(r'''
+#include "loan_protocol.h"
+#include <string.h>
+#include <assert.h>
+typedef uint64_t u64;
+typedef uint32_t u32;
+void buildLoan(void *dst,u32 request,u64 size) {
+    const u64 nv_size=0x40000;
+    '''+b[b.index('const OmniLoan in'):b.index('rc=serviceDispatchIn(&ctl, 12')]+r'''
+    assert(sizeof in==24);
+    memcpy(dst,&in,sizeof in);
+}
+''')
+    subprocess.run(['cc','-std=c11','-I',src,'-c',client,'-o',path/'client.o'],check=True)
+    f=path/'session.cpp'
+    f.write_text(r'''
+#include <cassert>
+#include <atomic>
+#include <mutex>
+#include <cstring>
+#include <cstdint>
+#include "omni_version.h"
+using u64=uint64_t; using u32=uint32_t;
+#define _Static_assert static_assert
+#define R_FAILED(x) ((x)!=0)
+namespace os {using NativeHandle=int; constexpr int InvalidNativeHandle=-1;}
+std::mutex loanLock;
+std::atomic<u32> loanRequest{1};
+std::atomic<int> g_state{0};u32 g_fail_rc=0;
+int g_handle=-1,g_nv_handle=-1;
+u64 g_size=0,g_nv_size=0;
+'''+accept+failed+r'''
+#include "loan_protocol.h"
+extern "C" void buildLoan(void*,u32,u64);
+using Result=int;
+#define R_SUCCEED() return 0
+#define MAKERESULT(...) 22
+namespace sf {
+struct CopyHandle {
+    int value;
+    int GetOsHandle(){return value;}
+    void Detach(){value=-1;}
+};
+}
+'''+receiver+r'''
+void checkWire(u32 req,u32 mb){
+    unsigned char data[24];
+    buildLoan(data,req,u64(mb)<<20);
+    OmniLoan packet;
+    memcpy(&packet,data,sizeof packet);
+    assert(packet.request==req && !packet.reserved);
+    assert(packet.nv_size==0x40000 && packet.size+packet.nv_size==(u64(mb)<<20));
+    sf::CopyHandle x{20},y{21};
+    assert(!Donate2(packet,std::move(x),std::move(y)));
+    assert(x.value==-1 && y.value==-1 && g_handle==20 && g_nv_handle==21);
+    assert(g_size==packet.size && g_nv_size==packet.nv_size);
+}
+struct Service { bool active; };
+bool serviceIsActive(Service* s){return s->active;}
+bool connectReady(Service* s,const char*){return s->active=true;}
+void serviceClose(Service* s){s->active=false;}
+int ticks=0,loans=0,mode=0,attempts=0,guards=0;
+void earlyGuard(Service*){++guards;}
+bool wake(Service*,u64 v) {
+    if(!v)return mode==1;
+    return ++attempts>2;
+}
+void svcSleepThread(u64){assert(++ticks<100);}
+void lend(Service, u32 req){
+    ++loans;
+    assert(!DonorAccept(req+256,0x29c0000,20,0x40000,21));
+    assert(!DonorAccept(req,0x29c0000,20,123,21));
+    DonorFailed(req+256,1);
+    assert(DonorRequest()==req);
+    checkWire(req,42);
+    assert(DonorRequest()==1 && g_state==1);
+    assert(!DonorAccept(req,0x29c0000,20,0x40000,21));
+    g_handle=g_nv_handle=-1;
+}
+int serviceDispatchOut(Service*,int cmd,u32& r){
+    assert(cmd==37);
+    if(ticks<=3){r=0;return 0;} // C is still starting A
+    if(ticks==5 || ticks==9) loanRequest=(ticks<<8)|42;
+    r=ticks<12?DonorRequest():0;
+    return mode==2 && ticks==6;
+}
+'''+session+r'''
+int main(){
+    for(u32 mb:{22,26,30,34,38,42}){
+        loanRequest=0xa1b200|mb;
+        checkWire(loanRequest,mb);
+        g_handle=g_nv_handle=-1;
+    }
+    Service c{true};
+    for(int n=0;n<100;n++){
+        ticks=attempts=loans=0;
+        assert(!session(&c) && ticks==12 && loans==2 && c.active && guards==n+1);
+    }
+    ticks=attempts=loans=0; mode=1;
+    assert(session(&c)==1 && !loans && c.active);
+    ticks=attempts=loans=0; mode=2;
+    assert(!session(&c) && ticks==6 && c.active);
+    loanRequest=0x12a; DonorFailed(0x12a,42);
+    assert(g_state==2 && g_fail_rc==42 && loanRequest==1);
+}
+''')
+    subprocess.run(['c++','-std=c++20','-I',src,f,path/'client.o','-o',path/'test'],check=True)
+    subprocess.run([path/'test'],timeout=4,check=True)
+print('Managed session: C to C++ wire format, six loan sizes, 100 toggles, two loans per session, late replies, failure, conflict and core exit OK')

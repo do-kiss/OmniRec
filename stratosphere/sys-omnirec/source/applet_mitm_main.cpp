@@ -1,6 +1,6 @@
 // sys-omnirec. Adapted from Tomas Uribe's GPL-2.0 Switch Frame Tap
 // capture backend. See NOTICE and LICENSE at the project root.
-// Only omnirec-launch has a boot2 flag. It starts this process after HOME.
+// C handles HOME mapping queries. B requests a recording session after boot.
 #include <stratosphere.hpp>
 #include <cstdio>
 #include <cstdlib>
@@ -359,10 +359,14 @@ namespace ams {
             };
             u64 cur[5] = {}, lim[5] = {};
             bool moved = false;
+            static u64 nextCounts=0;
+            const u64 now=armTicksToNs(armGetSystemTick());
+            const bool counts=tag || now>=nextCounts;
+            if(counts) nextCounts=now+5000000000ull;
             for (u32 k = 0; k < 5; ++k) {
                 if (R_FAILED(pm::dmnt::AtmosphereGetCurrentLimitInfo(std::addressof(cur[k]), std::addressof(lim[k]), pm::ResourceLimitGroup_Applet, res[k]))) { return; }
                 const s64 v = k == 0 ? static_cast<s64>(cur[k] >> 20) : static_cast<s64>(cur[k]);   /* memory in MB */
-                if (v != last[k]) { moved = true; last[k] = v; }
+                if ((k==0 || counts) && v != last[k]) { moved = true; last[k] = v; }
             }
             /* v0.7.13: and the System group's memory - every custom sysmodule,
              * am among the system's, shares it; when it runs out am fatals with
@@ -381,7 +385,7 @@ namespace ams {
             static const svc::LimitableResource cres[3] = { svc::LimitableResource_SessionCountMax, svc::LimitableResource_ThreadCountMax, svc::LimitableResource_EventCountMax };
             for (u32 k = 0; k < 3; ++k) {
                 if (R_SUCCEEDED(pm::dmnt::AtmosphereGetCurrentLimitInfo(std::addressof(sc[k]), std::addressof(sl[k]), pm::ResourceLimitGroup_System, cres[k]))) {
-                    if (static_cast<s64>(sc[k]) != last_cnt[k]) { moved = true; last_cnt[k] = static_cast<s64>(sc[k]); }
+                    if (counts && static_cast<s64>(sc[k]) != last_cnt[k]) { moved = true; last_cnt[k] = static_cast<s64>(sc[k]); }
                 }
             }
             /* v0.7.13: the most of the 1 MB malloc buffer ever in use, in 16 KB
@@ -545,6 +549,7 @@ namespace ams {
                     if (g_ballast_mb != 0 && armTicksToNs(armGetSystemTick()) >= static_cast<u64>(g_ballast_delay_s) * UINT64_C(1000000000)) { BallastTake(); }
                     /* v0.7.13: the stacks' high-water marks, 2 and 10 minutes in, then hourly */
                     if (t == 0 && (i == 40 || i == 200 || (i > 200 && i % 1200 == 0))) { mitm::applet::LogStackUse(); }
+                    mitm::applet::LogPressureCheck();
                     LogAppletLimits();
                     mitm::applet::UiProbeStep();   /* v0.7.14 research: off without probe-ui.txt */
                     ScreenFollowStream();
@@ -747,10 +752,7 @@ namespace ams {
         constexpr u64    UsbTimeoutNs = UINT64_C(5000000000);
 
         void TryUsbEnumerate() {
-            if (!g_usb_armed) {
-                mitm::applet::LogLine("   usb: not armed (add \"usb\" to the arm file)");
-                return;
-            }
+            if (!g_usb_armed) return;
             /* v0.4: webcam mode describes a UVC camera instead */
             if (mitm::applet::g_uvc_mode) {
                 static_cast<void>(mitm::applet::UvcSetupDevice());
@@ -1102,7 +1104,7 @@ namespace ams {
         /* M76: this line used to print jpg=off before jpg was parsed, and
          * called every build a "read-only observer". The flag dump below is
          * the record of what this boot armed. */
-        mitm::applet::LogLine("sys-omnirec v0.9.64: up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
+        mitm::applet::LogLine("sys-omnirec v0.9.76: up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
                               mitm::applet::g_grc_armed ? "ARMED" : "off",
                               ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
         {
@@ -1194,54 +1196,9 @@ namespace ams {
                                          mitm::applet::g_stream_h == 0);
         mitm::applet::g_stream_frames = ArmFileNumber("sframes", 600);
         mitm::applet::g_probe_delay_s = ArmFileNumber("wait", 120);
-        mitm::applet::LogLine("ARMED FLAGS: vic=%d exec=%d dbg=%d dump=%d usb=%d bench=%d nvenc=%d "
-                              "jpg=%d sweep=%d mtx=%d stream=%d grc=%d grcscan=%d clk=%d jpgdec=%d nvgrc=%d csc=%d nvframe=%d(%u) nvstream=%d(%u, qp %u, gop %u) nvp=%d(%u) live=%d nv1080=%d(%u) wait=%u",
-                              mitm::applet::g_vic_armed, mitm::applet::g_vic_execute,
-                              mitm::applet::g_dbg_armed, mitm::applet::g_dump_armed,
-                              g_usb_armed, mitm::applet::g_bench_armed,
-                              mitm::applet::g_nvenc_armed, mitm::applet::g_nvjpg_armed,
-                              mitm::applet::g_sweep_armed, mitm::applet::g_matrix_armed,
-                              mitm::applet::g_stream_armed, mitm::applet::g_grc_armed,
-                              mitm::applet::g_grcscan_armed, mitm::applet::g_clk_armed,
-                              mitm::applet::g_jpgdec_armed, mitm::applet::g_nvgrc_armed,
-                              mitm::applet::g_csc_armed, mitm::applet::g_nvframe_armed, mitm::applet::g_nvframe_n,
-                              mitm::applet::g_nvstream_armed, mitm::applet::g_nvstream_n, mitm::applet::g_nvstream_qp,
-                              mitm::applet::g_nvstream_gop,
-                              mitm::applet::g_nvp_armed, mitm::applet::g_nvp_n,
-                              mitm::applet::g_live_armed,
-                              mitm::applet::g_nv1080_armed, mitm::applet::g_nv1080_n,
-                              mitm::applet::g_probe_delay_s);
-        mitm::applet::LogLine("detach-on-home=%s (exp: end session when presents stall ~1s; config detach_on_home=0 to keep)",
-                              mitm::applet::g_detach_on_home ? "on" : "off");
-        if ((mitm::applet::g_jpgdec_armed || mitm::applet::g_nvgrc_armed ||
-             mitm::applet::g_csc_armed || mitm::applet::g_nvframe_armed || mitm::applet::g_nvstream_armed ||
-             mitm::applet::g_nvp_armed) && !mitm::applet::g_vic_armed) {
-            mitm::applet::LogLine("jpgdec/nvgrc/csc/nvframe/nvstream armed without vic: they run inside the VIC worker, so they will NOT run");
-        }
-        if ((mitm::applet::g_nvframe_armed || mitm::applet::g_nvstream_armed || mitm::applet::g_nvp_armed || mitm::applet::g_nv1080_armed) && !mitm::applet::g_dbg_armed) {
-            mitm::applet::LogLine("nvframe/nvstream/nvp armed without dbg: they run inside the debug capture, so they will NOT run");
-        }
-        if ((mitm::applet::g_csc_armed || mitm::applet::g_nvframe_armed || mitm::applet::g_nvstream_armed ||
-             mitm::applet::g_nvp_armed) && !mitm::applet::g_vic_execute) {
-            mitm::applet::LogLine("csc/nvframe/nvstream/nvp armed without exec: the VIC buffers are never mapped, so they will NOT run");
-        }
-        if (mitm::applet::g_nvstream_armed && !g_usb_armed) {
-            mitm::applet::LogLine("nvstream armed without usb: the USB device is never brought up, so it will NOT stream");
-        }
-        mitm::applet::LogLine("arm file (sdmc:/sys-omnirec.armed): vic=%s exec=%s",
-                              mitm::applet::g_vic_armed   ? "ARMED" : "absent - observer only",
-                              mitm::applet::g_vic_execute ? "PhaseB-full-blit" : "PhaseA-noop-cmdbuf");
-        if (mitm::applet::g_stream_armed) {
-            if (mitm::applet::g_stream_auto) {
-                mitm::applet::LogLine("stream ARMED: size AUTO (from the negotiated link speed), %u frames",
-                                      mitm::applet::g_stream_frames);
-            } else {
-                mitm::applet::LogLine("stream ARMED: %ux%u packed-420, %u frames (%u B/frame); 60 fps needs <=16667 us/frame",
-                                      mitm::applet::g_stream_w, mitm::applet::g_stream_h,
-                                      mitm::applet::g_stream_frames,
-                                      mitm::applet::g_stream_w * mitm::applet::g_stream_h * 3 / 2);
-            }
-        }
+        mitm::applet::LogLine("capture: output=SD VIC=%d blit=%d HOME=%d audio=%d",
+                              mitm::applet::g_vic_armed,mitm::applet::g_vic_execute,
+                              mitm::applet::g_ui_stream_armed,mitm::applet::g_audio_enabled.load());
         LogMemoryPools();
         BallastRead();
         if (g_ballast_delay_s == 0) { BallastTake(); }
@@ -1253,12 +1210,7 @@ namespace ams {
             mitm::applet::NoteUsbLeftAlone();
         }
 
-        mitm::applet::LogLine("probe fires at t=%u s; frame dump to SD: %s",
-                              mitm::applet::g_probe_delay_s,
-                              mitm::applet::g_dump_armed ? "ARMED (freezes the game ~0.3-2.5 s)" : "off");
-        mitm::applet::LogLine("debug-capture route: %s   pmdmntInitialize rc=0x%x",
-                              mitm::applet::g_dbg_armed ? "ARMED" : "off (add \"dbg\" to the arm file)",
-                              mitm::applet::g_pmdmnt_rc);
+        mitm::applet::LogLine("capture: process monitoring rc=0x%x",mitm::applet::g_pmdmnt_rc);
 
         /* start the heartbeat before anything that can block */
         SFT_ABORT_UNLESS(os::CreateThread(std::addressof(g_hb_thread), HeartbeatThread, nullptr,

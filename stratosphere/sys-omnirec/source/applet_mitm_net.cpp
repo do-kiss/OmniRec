@@ -1,5 +1,5 @@
 // OmniRec, GPL-2.0. Replace Frame Tap's network transport in the build copy.
-// No listener, beacon or socket. One producer, synchronous buffered SD output.
+// No listener, beacon or socket. One producer, bounded asynchronous SD output.
 #include "applet_mitm_net.hpp"
 #include "applet_mitm_audio.hpp"
 #include "applet_mitm_overlay.hpp"
@@ -20,6 +20,7 @@
 #include "applet_mitm_donor.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cinttypes>
 #include <cstring>
 
 namespace ams::mitm::applet {
@@ -33,13 +34,56 @@ struct Storage {
     unsigned serial{};
     bool numbered{};
     char stamp[32]{}, message[48]{};
-    omnirec::names::Stem prefix{};
+    omnirec::names::Stem prefix{},finalStem{};
     unsigned rule{},copy{};
     u64 started{}, previousBytes{};
     bool mp4=false;
+    os::EventType queued{},completed{};
+    bool async=false;
+    // 45 additional 192 KiB slots can be borrowed from the idle VIC
+    // copy surface. The packet buffer remains outside both ranges.
+    static constexpr size_t MaxDepth=67;
+    size_t depth=0,peakDepth=0;
+    struct Job { s64 at; size_t bytes; bool sync; u64 queuedAt; } jobs[MaxDepth]{};
+    // Producer-side hint only. The acquisition hook must never wait for space.
+    std::atomic<unsigned> publishedDepth{};
+    bool syncNext=false;
+    u64 deferredSync=0;
+    bool room() const {
+        // A maximum-sized encoded packet, two audio batches, container
+        // overhead and a partially occupied head fit within 14 slots.
+        const auto slots=publishedDepth.load();
+        return slots>=14 && backlog()<=slots-14;
+    }
+    u64 startWaitUs=0,startWaits=0,startPeak=0;
+    u64 copyUs=0,ioUs=0,flushUs=0,growUs=0,maxQueueUs=0,maxGrowUs=0;
+    u64 firstIoUs=0,firstGrowUs=0,firstJobs=0,grows=0,growFailures=0;
+    s64 allocated=0;
+    bool reserve=true;
+    u64 skippedGrowth=0;
+    unsigned growthCooldown=0;
+    bool startup(u64 tick) const {
+        return started && armTicksToNs(tick-started)<9000000000ull;
+    }
+    u8 *ring=nullptr;
+    std::atomic<u64> produced{},consumed{},writeNs{};
+    std::atomic<bool> failed{};
+    u64 peak=0,waits=0,blockedUs=0,sampleAt=0,priorNs=0;
+    bool usedRing=false;
+    u64 writes=0,maxWriteUs=0,maxWaitUs=0,slowWrites=0;
     void reset(unsigned preset,bool useMp4) {
         mp4=useMp4;
-        rule=omnirec::names::style(preset)|(preset&omnirec::names::NoPrefix); copy=serial=0; numbered=false; prefix[0]=0;
+        failed=false;
+        peak=waits=blockedUs=priorNs=0;
+        usedRing=false;
+        peakDepth=depth; syncNext=false; deferredSync=0;
+        startWaitUs=startWaits=startPeak=0;
+        copyUs=ioUs=flushUs=growUs=maxQueueUs=maxGrowUs=0;
+        firstIoUs=firstGrowUs=firstJobs=grows=growFailures=0;
+        writeNs=0;
+        sampleAt=armGetSystemTick();
+        writes=maxWriteUs=maxWaitUs=slowWrites=0;
+        rule=omnirec::names::style(preset)|(preset&omnirec::names::NoPrefix); copy=serial=0; numbered=false; prefix[0]=finalStem[0]=0;
         started=previousBytes=offset=fill=0;
         stamp[0]=0;
     }
@@ -97,6 +141,10 @@ struct Storage {
             static_cast<void>(fs::DeleteFile(path));
             return false;
         }
+        allocated=0;
+        if(serial==1) skippedGrowth=0;
+        growthCooldown=0;
+        reserve=true;
         ++serial;
         if(!started) started=armGetSystemTick();
         previousBytes+=position();
@@ -115,36 +163,226 @@ struct Storage {
         else if(end.posix) dateDigits(digits,end.iso);
         else return false;
         auto move=[this](const char *from,const char *to,unsigned index) {
-            return renamePart(from,index,to,index);
+            if(!renamePart(from,index,to,index)) return false;
+            if(!index || index==serial) std::snprintf(finalStem,sizeof finalStem,"%s",to);
+            return true;
         };
         return finalize(prefix,serial,preset,digits,[this](const char *b,unsigned i){return exists(b,i);},move);
     }
     uint64_t position() const { return offset+fill; }
-    bool drain() {
-        if(!fill) return true;
-        if(R_FAILED(fs::WriteFile(file,offset,buffer,fill,fs::WriteOption::None))) return false;
-        // The first file stays unnumbered until the second has data on disk.
-        // A naming error must never interrupt the video stream.
-        if(serial==2 && !offset) numbered=renamePart(prefix,0,prefix,1);
+    // Producer owns fill/offset. Release-publish complete slots to the SD
+    // thread. It stages each write in ordinary memory for filesystem IPC.
+    void writeJob(const Job &job,size_t slots,u64 tick) {
+        if(failed.load()) return;
+        const bool early=startup(tick);
+        maxQueueUs=std::max<u64>(maxQueueUs,armTicksToNs(tick-job.queuedAt)/1000);
+        const u64 copied=armGetSystemTick();
+        copyUs+=armTicksToNs(copied-tick)/1000;
+        // Extend only on the writer, never on the first-frame capture path.
+        // On a nearly full card ordinary append may still fit.
+        const s64 end=job.at+static_cast<s64>(job.bytes);
+        const bool needsGrowth=slots && reserve && job.bytes==sizeof(buffer) && end>allocated;
+        // Drain queued video before spending I/O time reserving more space.
+        // A slow reservation backs off for 32 writes, not the entire file.
+        const u64 pressure=slots?backlog():0;
+        const bool defer=pressure>4 || growthCooldown;
+        if(growthCooldown) --growthCooldown;
+        if(needsGrowth && defer) ++skippedGrowth;
+        if(needsGrowth && !defer) {
+            constexpr s64 block=2*1024*1024;
+            const s64 step=(slots>22 && grows && maxGrowUs<25000)?2*block:block;
+            const s64 target=((end+step-1)/step)*step;
+            if(R_SUCCEEDED(fs::SetFileSize(file,target))) {
+                allocated=target;
+                ++grows;
+            } else {
+                reserve=false;
+                ++growFailures;
+            }
+            const u64 cost=armTicksToNs(armGetSystemTick()-copied)/1000;
+            growUs+=cost;
+            maxGrowUs=std::max(maxGrowUs,cost);
+            if(early) firstGrowUs+=cost;
+            // Avoid repeated slow reservations on filesystems that zero-fill.
+            if(cost>=50000) growthCooldown=32;
+        }
+        const u64 before=armGetSystemTick();
+        bool ok=!job.bytes || R_SUCCEEDED(fs::WriteFile(file,job.at,buffer,job.bytes,fs::WriteOption::None));
+        const u64 written=armGetSystemTick();
+        const u64 io=armTicksToNs(written-before)/1000;
+        ioUs+=io;
+        if(early) { firstIoUs+=io; ++firstJobs; }
+        if(ok && job.sync) {
+            ok=R_SUCCEEDED(fs::FlushFile(file));
+            flushUs+=armTicksToNs(armGetSystemTick()-written)/1000;
+        }
+        if(!ok) failed=true;
+        const u64 ns=armTicksToNs(armGetSystemTick()-tick);
+        writeNs+=ns;
+        ++writes;
+        maxWriteUs=std::max<u64>(maxWriteUs,ns/1000);
+        if(ns>=50000000) ++slowWrites;
+    }
+    os::SdkMutex slotLock{};
+    size_t bias=0;
+    size_t slot(u64 seq) const { return (seq%depth+bias)%depth; }
+    void consume() {
+        u64 tail=consumed.load(std::memory_order_relaxed);
+        while(tail!=produced.load(std::memory_order_acquire)) {
+            Job job;
+            size_t slots;
+            const auto tick=armGetSystemTick();
+            {
+                std::scoped_lock guard(slotLock);
+                const auto i=slot(tail);
+                job=jobs[i];
+                slots=depth;
+                if(job.bytes) std::memcpy(buffer,ring+i*sizeof(buffer),job.bytes);
+            }
+            // The in-flight job owns a private copy across a ring resize.
+            writeJob(job,slots,tick);
+            consumed.store(++tail,std::memory_order_release);
+            os::SignalEvent(&completed);
+        }
+    }
+    static void writer(void *p) {
+        auto &s=*static_cast<Storage*>(p);
+        for(;;) {
+            os::WaitEvent(&s.queued);
+            s.consume();
+        }
+    }
+    u64 backlog() const { return produced.load()-consumed.load(); }
+    unsigned utilization() {
+        const auto now=armGetSystemTick(), total=writeNs.load();
+        const auto elapsed=armTicksToNs(now-sampleAt);
+        const auto percent=elapsed?std::min<u64>(100,(total-priorNs)*100/elapsed):0;
+        sampleAt=now; priorNs=total;
+        return unsigned(percent);
+    }
+    bool waitBelow(u64 limit) {
+        if(backlog()>=limit) {
+            const u64 tick=armGetSystemTick();
+            do { os::WaitEvent(&completed); } while(backlog()>=limit);
+            if(limit==depth && depth) {
+                const auto us=armTicksToNs(armGetSystemTick()-tick)/1000;
+                ++waits; blockedUs+=us;
+                if(startup(tick)) { ++startWaits; startWaitUs+=us; }
+                maxWaitUs=std::max<u64>(maxWaitUs,us);
+            }
+        }
+        return !failed.load();
+    }
+    bool submit(bool syncCard) {
+        if(failed.load()) return false;
+        if(!fill && !syncCard) return true;
+        const Job job{offset,fill,syncCard || syncNext,armGetSystemTick()};
+        syncNext=false;
+        if(ring) {
+            if(!waitBelow(depth)) return false;
+            const auto head=produced.load();
+            jobs[slot(head)]=job;
+            const auto count=backlog()+1;
+            peak=std::max<u64>(peak,count);
+            if(startup(job.queuedAt)) startPeak=std::max(startPeak,count);
+            produced.store(head+1,std::memory_order_release);
+            os::SignalEvent(&queued);
+        } else writeJob(job,0,armGetSystemTick());
         offset+=fill; fill=0;
+        if(job.bytes && serial==2 && !job.at && waitBelow(1))
+            numbered=renamePart(prefix,0,prefix,1);
+        return !failed.load();
+    }
+    bool drain(bool syncCard=false) {
+        // Even on failure, fence every published slot before closing/unmapping.
+        const bool ok=submit(syncCard);
+        return waitBelow(1) && ok;
+    }
+    // Caller serializes appends. With no published jobs, only the partial
+    // head belongs to the old ring. Preserve it when the modulo changes.
+    bool expand(u8 *base,size_t bytes) {
+        const auto target=std::min(MaxDepth,bytes/sizeof(buffer));
+        if(!base || !ring || failed.load() || target<=depth || backlog()) return false;
+        const auto head=produced.load();
+        if(fill) std::memmove(base+(head%target)*sizeof(buffer),ring+slot(head)*sizeof(buffer),fill);
+        ring=base;
+        bias=0; depth=target;
+        peakDepth=std::max(peakDepth,depth);
+        publishedDepth=depth;
+        return true;
+    }
+    bool changeRing(u8 *base,size_t bytes) {
+        publishedDepth=0;
+        // Wait only until the permanent suffix can hold the outstanding
+        // jobs and partial head. Never move the writer's current payload.
+        const size_t keep=bytes/sizeof(buffer);
+        if(ring && base && keep==22 && depth==MaxDepth &&
+           base==ring+(MaxDepth-22)*sizeof(buffer) && !bias &&
+           waitBelow(keep+1-(fill!=0))) {
+            std::scoped_lock guard(slotLock);
+            const auto tail=consumed.load(), head=produced.load();
+            const size_t first=depth-keep;
+            // Align the retained suffix in place, even across a wrap. A
+            // window of <=keep entries can intersect the suffix only once.
+            const size_t start=(tail%depth+keep-first%keep)%keep;
+            bias=(start+keep-tail%keep)%keep;
+            for(auto seq=tail;seq<head+(fill!=0);++seq) {
+                const size_t src=seq%depth, dst=(seq%keep+bias)%keep;
+                if(src>=first) continue;
+                const size_t len=seq==head?fill:jobs[src].bytes;
+                std::memcpy(base+dst*sizeof(buffer),ring+src*sizeof(buffer),len);
+            }
+            // Metadata overlaps its old indices. Stage the descriptors first.
+            Job saved[22];
+            for(auto seq=tail;seq<head;++seq) saved[seq-tail]=jobs[seq%depth];
+            for(auto seq=tail;seq<head;++seq) jobs[(seq%keep+bias)%keep]=saved[seq-tail];
+            ring=base;
+            depth=keep;
+            publishedDepth=depth;
+            return !failed.load();
+        }
+        if(!drain()) { ring=nullptr; depth=0; publishedDepth=0; return false; }
+        bias=0;
+        depth=async && base && bytes>=11*sizeof(buffer)?std::min(MaxDepth,bytes/sizeof(buffer)):0;
+        ring=depth?base:nullptr;
+        publishedDepth=depth;
+        peakDepth=std::max(peakDepth,depth);
+        if(ring) usedRing=true;
         return true;
     }
     bool append(const void *ptr,size_t n) {
         auto p=static_cast<const u8 *>(ptr);
         while(n) {
+            if(ring && !fill && !waitBelow(depth)) return false;
+            auto *dst=ring?ring+slot(produced.load())*sizeof(buffer):buffer;
             const size_t chunk=std::min(n,sizeof(buffer)-fill);
-            std::memcpy(buffer+fill,p,chunk);
+            std::memcpy(dst+fill,p,chunk);
             fill+=chunk; p+=chunk; n-=chunk;
-            if(fill==sizeof(buffer) && !drain()) return false;
+            if(fill==sizeof(buffer) && !submit(false)) return false;
         }
         return true;
     }
-    bool flush() { return drain() && R_SUCCEEDED(fs::FlushFile(file)); }
+    bool periodicSync() {
+        if(failed.load()) return false;
+        // Never wait for a queue slot while holding the control lock.
+        if(ring && backlog()>=std::min<size_t>(depth/2,10)) {
+            syncNext=true;
+            ++deferredSync;
+            return true;
+        }
+        return submit(true);
+    }
+    bool flush() { return drain(true); }
     bool patchEnd(uint64_t at,const unsigned char* data,size_t n) {
         return drain() && R_SUCCEEDED(fs::WriteFile(file,at,data,n,fs::WriteOption::None));
     }
     bool close() {
-        bool ok=flush();
+        bool ok=drain();
+        // Drop unused preallocation after every part, before the final flush.
+        if(allocated>offset && R_FAILED(fs::SetFileSize(file,offset))) ok=false;
+        const u64 tick=armGetSystemTick();
+        if(R_FAILED(fs::FlushFile(file))) ok=false;
+        flushUs+=armTicksToNs(armGetSystemTick()-tick)/1000;
         fs::CloseFile(file);
         return ok;
     }
@@ -269,7 +507,8 @@ u64 duration() {
     return rec.sink.started ? armTicksToNs(armGetSystemTick()-rec.sink.started)/1000000000 : 0;
 }
 alignas(os::ThreadStackAlignment) constinit u8 stack[16_KB];
-constinit os::ThreadType thread;
+constinit os::ThreadType thread,writerThread;
+alignas(os::ThreadStackAlignment) constinit u8 writerStack[8_KB];
 
 void stop(const char *why) {
     elapsed=duration();
@@ -287,16 +526,63 @@ void stop(const char *why) {
     pending=false;
     deadline.start(0);
     ViewerLockSize(false);
+    const u64 savingAt=nowMs();
     const bool ok=rec.close();
     const bool named=!ok || why || !rec.saved || rec.sink.finishNames(omnirec::naming(current.load()),rec.ended,rec.totalMediaMs);
+    if(logging) {
+        const auto saveTime=nowMs()-savingAt;
+        Storage::Path path{};
+        if(ok && named && rec.saved && !why)
+            rec.sink.filePath(path,rec.sink.finalStem[0]?rec.sink.finalStem:rec.sink.prefix,rec.partIndex>1?1:0);
+        const auto &io=rec.sink;
+        LogLine("storage: async=%u jobs=%llu slow_50ms=%llu max_write_us=%llu max_wait_us=%llu",
+                unsigned(io.usedRing),(unsigned long long)io.writes,(unsigned long long)io.slowWrites,
+                (unsigned long long)io.maxWriteUs,(unsigned long long)io.maxWaitUs);
+        LogLine("storage: slots=%u peak=%llu full_waits=%llu blocked_ms=%llu write_ms=%llu",
+                unsigned(io.usedRing?io.peakDepth:0),(unsigned long long)io.peak,(unsigned long long)io.waits,
+                (unsigned long long)(io.blockedUs/1000),(unsigned long long)(io.writeNs.load()/1000000));
+        LogLine("storage: first9s jobs=%llu peak=%llu full_waits=%llu blocked_ms=%llu io_ms=%llu grow_ms=%llu",
+                (unsigned long long)io.firstJobs,(unsigned long long)io.startPeak,(unsigned long long)io.startWaits,
+                (unsigned long long)(io.startWaitUs/1000),(unsigned long long)(io.firstIoUs/1000),(unsigned long long)(io.firstGrowUs/1000));
+        LogLine("storage: copy_ms=%llu io_ms=%llu flush_ms=%llu grows=%llu failures=%llu grow_ms=%llu max_grow_us=%llu max_queue_us=%llu deferred_sync=%llu growth_skips=%llu",
+                (unsigned long long)(io.copyUs/1000),(unsigned long long)(io.ioUs/1000),(unsigned long long)(io.flushUs/1000),
+                (unsigned long long)io.grows,(unsigned long long)io.growFailures,(unsigned long long)(io.growUs/1000),
+                (unsigned long long)io.maxGrowUs,(unsigned long long)io.maxQueueUs,(unsigned long long)io.deferredSync,(unsigned long long)io.skippedGrowth);
+        const auto &m=rec.metrics;
+        LogLine("record: result=%s parts=%u bytes=%" PRIu64 " duration_ms=%" PRIu64 " save_ms=%" PRIu64 " first_file=%s",
+            !ok?"close-failed":why?why:!named?"rename-failed":rec.saved?"saved":"no-frames",
+            rec.partIndex,rec.sink.previousBytes+rec.sink.position(),rec.totalMediaMs,saveTime,path[0]?path:"-");
+        LogLine("record: frames=%" PRIu64 " gaps_250ms=%" PRIu64 " max_gap_ms=%" PRIu64,m.frames,m.gapCount,m.maxGapUs/1000);
+        if(rec.soundEnabled && rec.saved && ok)
+            LogLine("record: pcm_ms=%" PRIu64 " silence_added_ms=%" PRIu64 " overlap_removed_ms=%" PRIu64 " audio_minus_video_ms=%" PRId64,
+                    m.audioFrames/48,m.padded/48,m.trimmed/48,m.endDeltaMs());
+        if(rec.soundEnabled && rec.saved && ok) {
+            constexpr const char* names[]={"HOME","Album","game","transition"};
+            for(unsigned i=0;i<nxrec::Recorder::Metrics::Count;++i)
+                if(m.received[i] || m.padding[i])
+                    LogLine("audio: source=%s input_ms=%" PRIu64 " silence_added_ms=%" PRIu64
+                            " zero_pcm_ms=%" PRIu64 " longest_zero_ms=%" PRIu64,
+                            names[i],m.received[i]/48,m.padding[i]/48,m.zeroFrames[i]/48,m.longestZero[i]/48);
+        }
+    }
     finishScene=omnirec::resultScene(ok,rec.saved,why!=nullptr);
     stopUntil=nowMs()+5400; // allows time for the OVL to yield and the helper to start
     rec.sink.status(!ok?"Save failed":why?why:!named?"Saved · Rename failed":rec.saved?"Saved":"No frames");
 }
-bool enough() {
+u64 cardFreeBytes() {
     s64 bytes=0;
-    available=R_SUCCEEDED(fs::GetFreeSpaceSize(&bytes,"sdmc:/")) && bytes>0 ? bytes : 0;
+    return R_SUCCEEDED(fs::GetFreeSpaceSize(&bytes,"sdmc:/")) && bytes>0 ? bytes : 0;
+}
+bool enough() {
+    available=cardFreeBytes();
     return available>omnirec::Reserve;
+}
+void logUnloadMemory(const char *phase) {
+    u64 total=0,used=0;
+    if(R_SUCCEEDED(svc::GetSystemInfo(&total,svc::SystemInfoType_TotalPhysicalMemorySize,svc::InvalidHandle,2)) &&
+       R_SUCCEEDED(svc::GetSystemInfo(&used,svc::SystemInfoType_UsedPhysicalMemorySize,svc::InvalidHandle,2)) && total>=used)
+        LogLine("unload: %s system_free_kib=%llu",phase,(unsigned long long)((total-used)/1024));
+    else LogLine("unload: %s pool unavailable",phase);
 }
 bool processGone(u64 tid) {
     os::ProcessId pid{};
@@ -349,18 +635,33 @@ void pollUnload(u64 now) {
         }
         // A resident controller owns HOME's HID connection, not a capture
         // service. Wait for its layer to close, but not for HOME to exit.
-        const bool gone=!total && DonorIdle()
-                         && ((drain::reconnectable && !dotLive) || processGone(0x420000000524543Bull))
-                         && processGone(0x420000000524543Cull);
+        const bool idle=DonorIdle();
+        const bool hudDone=(drain::reconnectable && !dotLive) || processGone(0x420000000524543Cull);
+        const bool sessionDone=processGone(0x420000000524543Bull);
+        const bool gone=!total && idle && hudDone && sessionDone;
         {
             std::scoped_lock lk(mutex);
             if(token!=drain::generation || !drain::closed || background) return;
-            if(drain::connections.exchange(total)!=total) {
+            static unsigned lastToken=0,lastWait=~0u,lastCounts[std::size(drain::entries)]{};
+            const unsigned wait=(!idle?1:0)|(!hudDone?2:0)|(!sessionDone?4:0)|(g_tx_net.load()?8:0);
+            bool changed=drain::connections.exchange(total)!=total || lastToken!=token || lastWait!=wait;
+            for(size_t j=0;j<drain::used;++j) {
+                if(counts[j]!=lastCounts[j]) changed=true;
+                lastCounts[j]=counts[j];
+            }
+            if(changed) {
+                lastToken=token;
+                lastWait=wait;
+                LogLine("unload: waiting donor=%u hud=%u module_B=%u encoder=%u",
+                        unsigned(!idle),unsigned(!hudDone),unsigned(!sessionDone),unsigned(g_tx_net.load()));
                 LogLine("unload: %u pending/live sessions",total);
                 for(size_t j=0;j<drain::used;++j)
                     if(counts[j]) LogLine("unload: %.8s pool=%u",drain::entries[j].name.name,counts[j]);
             }
-            if(!gone || active || pending || g_tx_net.load() || menuCommand.load()) return;
+            if(!gone || active || pending || g_tx_net.load() || menuCommand.load()) {
+                if(changed) LogWriteHeldNow();
+                return;
+            }
             drain::committed=true;
         }
     }
@@ -388,7 +689,8 @@ void pollUnload(u64 now) {
         }
     }
     LogLine("unload: no sessions, services detached, exiting");
-    LogWriteHeldNow();
+    logUnloadMemory("before_core_exit");
+    LogEndSession();
     svc::ExitProcess();
 }
 
@@ -430,7 +732,7 @@ void poll(void *) {
         // Check PM only after a missing heartbeat, never while saving or recording.
         const auto beat=lastControllerPoll.load();
         if(background && beat && now>beat+3000 && !active && !pending && !g_tx_net.load()) {
-            if(processGone(0x420000000524543Bull) && beat==lastControllerPoll.load()) {
+            if(processGone(0x420000000524543Cull) && beat==lastControllerPoll.load()) {
                 if(!omnirec::setBackground(0)) dotLive=false;
             }
         }
@@ -467,6 +769,7 @@ void poll(void *) {
             std::scoped_lock lk(mutex);
             if(!pending || !countdownReady(nowMs())) continue;
             os::GenerateRandomBytes(rec.recordingId,sizeof rec.recordingId);
+            rec.metrics={};
             rec.partIndex=0;
             rec.saved=false;
             rec.totalMediaMs=0; rec.ended={};
@@ -474,7 +777,8 @@ void poll(void *) {
             rec.rate=omnirec::fps(current.load());
             rec.soundEnabled=!(current.load()&8);
             rec.mp4=useMp4.load();
-            LogLine("overlays: recorded layers=0x%02x",unsigned(recordedLayers.load()));
+            LogLine("record: start format=%s max_height=%u fps_limit=%u audio=%u layers=0x%02x",
+                    rec.mp4?"mp4":"mkv",omnirec::resolution(current.load()),rec.rate,unsigned(rec.soundEnabled),unsigned(recordedLayers.load()));
             rec.sink.reset(omnirec::naming(current.load()),rec.mp4);
             ViewerLockSize(true);
             firstFrameMs=0;
@@ -487,10 +791,12 @@ void poll(void *) {
             deadline.start(0);
         }
         if(now>=spaceAt) {
+            const u64 freeNow=cardFreeBytes();
             std::scoped_lock lk(mutex);
+            available=freeNow;
             spaceAt=now+(active?3000:30000);
-            if(!enough() && active) stop("SD error or low space");
-            else if(active && rec.opened && !rec.sink.flush()) stop("Write failed");
+            if(available<=omnirec::Reserve && active) stop("SD error or low space");
+            else if(active && rec.opened && !rec.sink.periodicSync()) stop("Write failed");
             else if(active && rec.opened) {
                 rec.checkGap(armTicksToNs(armGetSystemTick())/1000);
                 if(rec.waiting) g_viewer_key_request=true;
@@ -503,6 +809,15 @@ void LoadRecordingSettings() { loadSettings(); }
 void StartNet() {
     if(!g_net_armed) return;
     if(R_FAILED(os::CreateThread(&thread,poll,nullptr,stack,sizeof stack,ThreadBasePriority()))) return;
+    auto &sink=rec.sink;
+    os::InitializeEvent(&sink.queued,false,os::EventClearMode_AutoClear);
+    os::InitializeEvent(&sink.completed,false,os::EventClearMode_AutoClear);
+    if(R_SUCCEEDED(os::CreateThread(&writerThread,Storage::writer,&sink,writerStack,sizeof writerStack,ThreadBasePriority()))) {
+        sink.async=true;
+        os::SetThreadNamePointer(&writerThread,"OmniRec.Write");
+        os::StartThread(&writerThread);
+        NoteThread(&writerThread);
+    } else LogLine("storage: using synchronous writes");
     os::SetThreadNamePointer(&thread,"OmniRec.SD");
     os::StartThread(&thread);
     NoteThread(&thread);
@@ -513,14 +828,24 @@ u64 GameAudioSession() {
     return settings.load()&8 ? 0 : audioSession.load();
 }
 u32 NetIp() { return 0; }
-bool NetSendBuffer(const void *data,size_t len) {
+bool NetSendBuffer(const void *data,size_t len,u64 capturedUs) {
     std::scoped_lock lk(mutex);
     if(!active) return false;
     const bool wasWaiting=rec.waiting;
-    if(!rec.receive(static_cast<const u8 *>(data),len,armTicksToNs(armGetSystemTick())/1000)) {
+    const auto priorFrame=rec.metrics.lastFrameUs;
+    const auto prevGaps=rec.metrics.gapCount;
+    const auto prevPart=rec.partIndex;
+    const auto pid=g_live_pid.load();
+    using Metric=nxrec::Recorder::Metrics;
+    rec.metrics.scene=!pid?Metric::Home:pid==g_applet_target_pid.load()?Metric::Album:Metric::Game;
+    if(!rec.receive(static_cast<const u8 *>(data),len,capturedUs?capturedUs:armTicksToNs(armGetSystemTick())/1000)) {
         stop("Stream or write error");
         return false;
     }
+    if(logging && rec.partIndex!=prevPart)
+        LogLine("record: part=%u first frame %ux%u",rec.partIndex,rec.width,rec.height);
+    if(logging && rec.metrics.gapCount!=prevGaps)
+        LogLine("record: video resumed frame=%" PRIu64 " gap_ms=%" PRIu64,rec.metrics.frames,(rec.metrics.lastFrameUs-priorFrame)/1000);
     if(rec.opened && !firstFrameMs.load()) {
         firstFrameMs=armTicksToNs(rec.sink.started)/1000000;
         dotWanted=!(current.load()&256);
@@ -535,7 +860,24 @@ bool NetPostAsync(const void *data,size_t len) {
 bool NetWaitAsync(size_t *out) { if(out) *out=sent; return active.load(); }
 void NetDropClient(const char *) {}
 void NetLogStats(const char *) {}
-u32 NetBusyPercent() { return 0; }
+bool RecordingRoom() {
+    return rec.sink.room();
+}
+u32 NetBusyPercent() {
+    std::scoped_lock lk(mutex);
+    return active?rec.sink.utilization():0;
+}
+bool TryExpandRecordingStage(u8 *base,size_t size) {
+    std::scoped_lock lk(mutex);
+    auto &sink=rec.sink;
+    // Never drain a congested queue for a speculative expansion.
+    return active && sink.expand(base,size);
+}
+void RecordingStage(u8 *base,size_t size) {
+    std::scoped_lock lk(mutex);
+    if(!active && base) return;
+    if(!rec.sink.changeRing(base,size) && active) stop("Write failed");
+}
 }
 
 namespace omnirec {
@@ -561,7 +903,10 @@ uint32_t setBackground(uint32_t enable) {
         LogLine("capture: mapping failed, system actions unchanged");
     }
     if(enable) LogSession(logging);
-    else LogEndSession();
+    else {
+        LogBeginDrain();
+        logUnloadMemory("requested");
+    }
     keyRequest=false;
     ams::drain::request(!enable);
     if(!enable) cancelledAt=0;
@@ -577,6 +922,12 @@ void openingMenu(bool opening) {
     if(opening) menuFrame();
 }
 bool openingDisplay() { return nowMs()<openingUntil.load(); }
+// SM asks under its global lock. Never use IPC or take the recorder mutex here.
+// An idle overlay (notably ovl-sysmodules) must not pin the recorder it stops.
+bool trackLoaderDisplay() {
+    return !openingDisplay() && (active.load() || pending.load() || dotLive.load() ||
+           (stopUntil.load()>nowMs() && !menuSave.load()));
+}
 uint64_t connectOverlay(uint64_t combos) {
     if(uint32_t(combos)) launchMask=uint32_t(combos);
     if(combos) reservedKeys=uint32_t(combos>>32); // zero is a read-only version probe
@@ -768,6 +1119,7 @@ void menuAction(uint32_t command) {
         menuCommand=command;
     }
 }
+bool sessionEnabled() { return background.load(); }
 uint32_t controllerState() {
     lastControllerPoll=nowMs();
     if(!background.load()) return 0;
@@ -839,5 +1191,5 @@ void shortcutInput(bool down,bool completed) {
 }
 
 namespace ams::mitm::applet {
-    bool IsOmniMenuOpening() { return ::omnirec::openingDisplay(); }
+    bool TrackLoaderDisplay() { return ::omnirec::trackLoaderDisplay(); }
 }

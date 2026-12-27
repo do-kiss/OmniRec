@@ -25,6 +25,49 @@ struct Recorder {
     bool mp4{};
     bool soundEnabled{true};
     uint64_t lastPCM{};
+    // Aggregate across file boundaries. Only completed blocks count.
+    struct Metrics {
+        uint64_t frames{},lastFrameUs{},gapCount{},maxGapUs{};
+        uint64_t padded{},trimmed{},audioFrames{},videoSamples{};
+        enum Scene : unsigned { Home, Album, Game, Transition, Count };
+        Scene scene=Home;
+        uint64_t padding[Count]{}, received[Count]{};
+        uint64_t zeroFrames[Count]{}, longestZero[Count]{}, run{};
+        Scene prior=Home;
+        // Inspect stereo samples accepted by the muxer, excluding inserted padding.
+        void input(const uint8_t *pcm,size_t bytes) {
+            if(prior!=scene) run=0;
+            prior=scene;
+            received[scene]+=bytes/4;
+            for(size_t i=0;i+4<=bytes;i+=4) {
+                uint32_t pair;
+                memcpy(&pair,pcm+i,4);
+                if(pair) run=0;
+                else {
+                    ++zeroFrames[scene];
+                    longestZero[scene]=std::max(longestZero[scene],++run);
+                }
+            }
+        }
+        void pad(uint64_t count,uint64_t timestamp) {
+            run=0;
+            const bool gap=frames && timestamp>=lastFrameUs+GapUs;
+            padding[gap?Transition:scene]+=count;
+            padded+=count;
+        }
+        static constexpr uint64_t GapUs=250000;
+        void frame(uint64_t us) {
+            if(frames && us>=lastFrameUs+GapUs) {
+                ++gapCount;
+                maxGapUs=std::max(maxGapUs,us-lastFrameUs);
+            }
+            ++frames;
+            lastFrameUs=us;
+        }
+        int64_t endDeltaMs() const {
+            return (int64_t(audioFrames)-int64_t(videoSamples))/48;
+        }
+    } metrics{};
     uint32_t clusterTime{};
     bool block(bool video,bool key,uint32_t pts,const void *p,unsigned n) {
         if(mp4) {
@@ -43,12 +86,13 @@ struct Recorder {
     uint64_t clockSamples(uint64_t us) const {
         return ((us-origin)*48+500)/1000;
     }
-    bool silenceUntil(uint64_t target) {
+    bool silenceUntil(uint64_t target,uint64_t timestamp) {
         if(!soundEnabled) return true;
         static constexpr uint8_t zero[4096]={};
         while(samples<target) {
             const unsigned frames=std::min<uint64_t>(target-samples,sizeof(zero)/4);
             if(!block(false,true,samples/48,zero,frames*4)) return false;
+            metrics.pad(frames,timestamp);
             samples+=frames;
         }
         return true;
@@ -69,7 +113,7 @@ struct Recorder {
         const auto stopTime=sink.clockNow();
         opened=false;
         // Cover the final video frame even if audio stopped before the file did.
-        const bool padded=silenceUntil(clockSamples(last)+48000/rate);
+        const bool padded=silenceUntil(clockSamples(last)+48000/rate,last);
         bool patched=true;
         if(padded && mp4) patched=mux.finish(sink,stopTime,tailMs);
         else if(padded && stopTime.posix && endSlot) {
@@ -78,6 +122,8 @@ struct Recorder {
             patched=sink.patchEnd(endSlot,tag,sizeof tag);
         }
         if(!sink.close() || !padded || !patched) return false;
+        metrics.audioFrames+=samples;
+        metrics.videoSamples+=clockSamples(last)+48000/rate;
         ended=stopTime;
         totalMediaMs+=tailMs;
         saved=true;
@@ -97,22 +143,24 @@ struct Recorder {
         if(size!=h.length) return false;
         if(h.flags&16) return true; // SFTR status sets both audio and status bits
         if(h.flags&8) {
-            if(!soundEnabled || !opened || waiting || us-last>1000000) return true;
+            if(!soundEnabled || !opened || waiting || us<origin || (us>last && us-last>1000000)) return true;
             if(h.width!=48000 || h.height!=2 || size%4) return false;
-            // PCM batches end near receipt time. Keep the physical sample count
+            // PCM batches carry acquisition time. Keep the physical sample count
             // continuous even in players that concatenate audio across PTS gaps.
             const uint64_t end=clockSamples(us);
             const uint64_t start=end>size/4 ? end-size/4 : 0;
             const uint64_t slack=2400; // 50 ms arrival jitter
-            if((!audio || start>samples+slack) && !silenceUntil(start)) return false;
+            if((!audio || start>samples+slack) && !silenceUntil(start,us)) return false;
             if(samples>start+slack) {
                 const size_t skip=std::min<uint64_t>(samples-start,size/4)*4;
+                metrics.trimmed+=skip/4;
                 data+=skip; size-=skip;
                 if(!size) return true;
             }
             if(!audio) { audio=true; sink.status("Recording · Audio and video"); }
             lastPCM=us;
             if(!block(false,true,samples/48,data,size)) return false;
+            metrics.input(data,size);
             samples+=size/4;
             return true;
         }
@@ -164,15 +212,17 @@ struct Recorder {
         last=us; sequence=h.seq;
         if(soundEnabled) {
             const uint64_t head=clockSamples(us);
-            if(audio && us-lastPCM>150000) {
+            if(audio && us>lastPCM && us-lastPCM>150000) {
                 audio=false;
                 sink.status("Recording · Muted");
             }
             // Leave 80 ms for the next packet, even while the source is muted.
-            if(head>3840 && !silenceUntil(head-3840)) return false;
+            if(head>3840 && !silenceUntil(head-3840,us)) return false;
         }
-        return sink.position()<3900ULL*1024*1024 &&
-               block(true,unit.key,(us-origin)/1000,unit.slice.data,unit.slice.size);
+        if(sink.position()>=3900ULL*1024*1024 ||
+           !block(true,unit.key,(us-origin)/1000,unit.slice.data,unit.slice.size)) return false;
+        metrics.frame(us);
+        return true;
     }
 };
 }
