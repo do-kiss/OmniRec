@@ -3,18 +3,18 @@
 #include <cstdint>
 #include <cstring>
 #include "timestamps.hpp"
-struct Sink {
+#include "mp4_sink.hpp"
+struct Sink : IndexSink {
     omnirec::dates::Stamp startTime{};
     omnirec::dates::Stamp clockNow() { return {}; }
     bool mp4{};
     bool patchEnd(uint64_t at,const unsigned char *p,size_t n) {
-        return !fseek(f,at,SEEK_SET) && fwrite(p,1,n,f)==n;
+        return !fseek(file,at,SEEK_SET) && fwrite(p,1,n,file)==n;
     }
-    FILE *f{};
-    bool open(){f=fopen(mp4?"gap.mp4":"gap.mkv","wb");return f;}
-    bool append(const void *p,size_t size){return fwrite(p,1,size,f)==size;}
-    bool close(){return fclose(f)==0;}
-    uint64_t position(){return ftell(f);}
+    bool open(){file=fopen(mp4?"gap.mp4":"gap.mkv","w+b");return file;}
+    bool append(const void *p,size_t size){return fwrite(p,1,size,file)==size;}
+    bool close(){return fclose(file)==0;}
+    uint64_t position(){return ftell(file);}
     void status(const char*){}
 };
 #include "recorder.hpp"

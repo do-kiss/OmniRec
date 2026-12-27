@@ -15,6 +15,7 @@ body+="""
 body+=s[s.index("    using Path="):s.index("};\n}\nusing Sink")+3]
 stub=r'''
 #include "timestamps.hpp"
+#include "mp4.hpp"
 #include "filenames.hpp"
 #include <algorithm>
 #include <cassert>
@@ -48,13 +49,18 @@ u64 armGetSystemTick(){return std::chrono::duration_cast<std::chrono::nanosecond
 u64 armTicksToNs(u64 x){return x;}
 namespace fs {
 using FileHandle=FILE*; using DirectoryEntryType=int;
-constexpr int OpenMode_Write=1, OpenMode_AllowAppend=2;
+constexpr int OpenMode_Read=4, OpenMode_Write=1, OpenMode_AllowAppend=2;
 enum class WriteOption {None};
 int GetEntryType(int*,const char*p){return !std::filesystem::exists(p);}
 int RenameFile(const char*a,const char*b){return std::filesystem::exists(b)?1:rename(a,b);}
 int CreateFile(const char*p,int){FILE*f=fopen(p,"wbx");return f?fclose(f):1;}
 int DeleteFile(const char*p){return remove(p);}
 int OpenFile(FILE**f,const char*p,int){*f=fopen(p,"r+b");return !*f;}
+int ReadFile(size_t*got,FILE*f,s64 at,void*buf,size_t n) {
+    if(fseek(f,at,SEEK_SET)) return 1;
+    *got=fread(buf,1,n,f);
+    return ferror(f);
+}
 bool failWrite=false, failFlush=false, failReserve=false;
 int SetFileSize(FILE*f,s64 n) {
     if(failReserve) return 1;
@@ -247,6 +253,69 @@ int main(){
     }
     assert(s.numbered && s.peak>1 && s.peak<=11);
     assert(s.utilization()<=100);
+    // Exercise every sample table beyond a complete 192 KiB writer buffer.
+    // Vary frame times and chunk sizes so neither table compresses to one run.
+    {
+        nxrec::Mp4Writer mux;
+        static_assert(sizeof(mux)<=16*1024);
+        s.reset(0,true);
+        assert(s.open());
+        uint8_t id[16]={1},v[5]={0x65},a[8]={},sps[4]={0x67,100,0,32},pps[2]={0x68,1};
+        assert(mux.start(s,true,id,1));
+        constexpr unsigned count=100001;
+        uint64_t us=0,pcm=0;
+        for(unsigned i=0;i<count;++i){
+            memcpy(v+1,&i,4);
+            assert(mux.packet(s,true,true,us,60,v,5));
+            unsigned n=1+i%2;
+            assert(mux.packet(s,false,true,pcm,60,a,n*4));
+            us+=i%2?33333:16667;
+            pcm+=n;
+        }
+        assert(mux.finish(s,stop,us/1000,1280,720,sps,4,pps,2));
+        assert(s.close() && !s.backlog());
+        Storage::Path path{};
+        s.filePath(path,s.prefix,0);
+        std::vector<uint8_t> data(s.position());
+        FILE* in=fopen(path,"rb");
+        assert(in && fread(data.data(),1,data.size(),in)==data.size() && fgetc(in)==EOF);
+        fclose(in);
+        auto word=[&](size_t i) {
+            assert(i+4<=data.size());
+            return uint32_t(data[i])<<24|uint32_t(data[i+1])<<16|uint32_t(data[i+2])<<8|data[i+3];
+        };
+        size_t moov=146+word(146);
+        assert(!memcmp(data.data()+moov+4,"moov",4) && moov+word(moov)==data.size());
+        auto table=[&](const char *type,size_t from) {
+            auto it=std::search(data.begin()+from,data.end(),type,type+4);
+            assert(it!=data.end());
+            return size_t(it-data.begin())+8;
+        };
+        auto vo=table("stco",moov),ao=table("stco",vo+4*count);
+        auto sync=table("stss",moov),dur=table("stts",moov),sz=table("stsz",moov)+4;
+        auto chunks=table("stsc",vo+4*count);
+        for(auto off:{vo,ao,sync,sz,chunks}) assert(word(off)==count);
+        uint64_t ticks=0,elapsed=0;
+        unsigned frame=0;
+        for(unsigned j=0;j<word(dur);++j){
+            auto run=word(dur+4+8*j),step=word(dur+8+8*j);
+            assert(run && step);
+            for(unsigned n=0;n<run;++n){
+                assert(ticks==(elapsed*9+50)/100);
+                ticks+=step;
+                elapsed+=frame++%2?33333:16667;
+            }
+        }
+        assert(frame==count);
+        for(unsigned i=0;i<count;++i){
+            auto off=word(vo+4+4*i);
+            assert(word(off)==5 && !memcmp(data.data()+off+5,&i,4));
+            assert(word(sz+4+4*i)==9 && word(sync+4+4*i)==i+1);
+            assert(word(ao+4+4*i)>=off+9 && word(ao+4+4*i)<moov);
+            assert(word(chunks+4+12*i)==i+1 && word(chunks+8+12*i)==1+i%2);
+        }
+        puts("MP4: 100001 variable-duration frames, six multi-batch tables, async SD and bounded scratch OK");
+    }
     assert(stage.back()==0xa5);
     for(int i=0;i<2;++i){
         s.reset(0,false);assert(s.open());

@@ -1,1 +1,1 @@
-#define OMNI_VERSION "0.9.77"
+#define OMNI_VERSION "0.9.78"

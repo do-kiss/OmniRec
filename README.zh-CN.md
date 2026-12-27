@@ -51,7 +51,7 @@ OmniRec 是一款运行在 Atmosphère 和 Ultrahand 上的本地录屏插件。
 <p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="高画质、1080p、60 FPS 上限及音频开关"></a></p>
 
 - **画面**　使用硬件 H.264 编码，提供三档画质。分辨率上限可选 720p 或 1080p，帧率上限可选 30 或 60 FPS。实际规格取决于画面来源和可用资源。
-- **声音与容器**　默认保存为 MKV，也可选择分片 MP4。开启音频后录制 48 kHz 双声道 PCM。部分播放器不支持 MP4 中的 PCM 音轨，遇到无声问题可改用 MKV。
+- **声音与容器**　默认保存为 MKV，也可选择普通 MP4。开启音频后录制 48 kHz 双声道 PCM。部分播放器不支持 MP4 中的 PCM 音轨，遇到无声问题可改用 MKV。
 
 <p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="文件名预览、命名依据、格式与前缀开关"></a></p>
 

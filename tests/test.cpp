@@ -1,9 +1,11 @@
+#include <utility>
 #include <cstdio>
 #include <cstdint>
 #include <cassert>
 #include "timestamps.hpp"
 #include "history.hpp"
-struct Sink {
+#include "mp4_sink.hpp"
+struct Sink : IndexSink {
     bool mp4=false;
     omnirec::dates::Stamp startTime{};
     omnirec::dates::Stamp clockNow() {
@@ -17,19 +19,18 @@ struct Sink {
     }
     unsigned count{};
     bool full{};
-    FILE *file{};
     void status(const char *) {}
     bool open() {
         full=false; // A new split file starts at byte zero.
         startTime.set(1797609598+count,2026,12,18,23,59,58+count,28800);
         char name[64];
         snprintf(name,sizeof name,mp4?"%u.mp4":"%u.mkv",count++);
-        file=fopen(name,"wb");
+        file=fopen(name,"w+b");
         return file;
     }
     bool close() { return fclose(file)==0; }
     bool append(const void *data,size_t n) { return fwrite(data,1,n,file)==n; }
-    uint64_t position() { return full ? 3ULL*1024*1024*1024 : ftell(file); }
+    uint64_t position() { return std::exchange(full,false) ? 3ULL*1024*1024*1024 : ftell(file); }
 };
 #include "recorder.hpp"
 int main(int argc,char **argv) {

@@ -74,13 +74,14 @@ struct Metadata {
     uint32_t part{};
     uint64_t durationMs{};
 };
-// Fixed-size uuid between ftyp and moov. The final two fields are patched on close.
+// Fixed-size uuid after ftyp. The final two fields are patched on close.
 constexpr char Mp4Id[]="OmniRec-MP4-v001";
 constexpr unsigned Mp4End=28+8+16+32+4+Size;
 inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
     if(n>=166 && !std::memcmp(p,"\0\0\0\034ftypiso6",12)) {
         if(std::memcmp(p+28,"\0\0\0\166uuid",8) || std::memcmp(p+36,Mp4Id,16) ||
-           std::memcmp(p+150,"moov",4) || std::memcmp(p+158,"mvhd",4)) return false;
+           (std::memcmp(p+150,"mdat",4) &&
+            (std::memcmp(p+150,"moov",4) || std::memcmp(p+158,"mvhd",4)))) return false;
         Metadata m{};
         bool nonzero=false;
         for(unsigned i=0;i<32;i++) {

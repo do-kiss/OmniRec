@@ -5,7 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include "timestamps.hpp"
-struct Sink {
+#include "mp4_sink.hpp"
+struct Sink : IndexSink {
     omnirec::dates::Stamp startTime{};
     omnirec::dates::Stamp clockNow() { return {}; }
     bool patchEnd(uint64_t,const unsigned char*,size_t) { return false; }

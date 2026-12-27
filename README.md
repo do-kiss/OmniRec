@@ -51,7 +51,7 @@ Under **Recording settings → Shortcut**, select a button combination or move t
 <p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="High quality with 1080p and 60 FPS limits and audio enabled"></a></p>
 
 - **Video** uses hardware H.264 encoding with three quality levels. Choose a resolution limit of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
-- **Audio and format** options include MKV by default and fragmented MP4. Audio is optional and uses 48 kHz stereo PCM. If your player cannot play PCM audio in MP4, try MKV.
+- **Audio and format** options include MKV by default and standard MP4. Audio is optional and uses 48 kHz stereo PCM. If your player cannot play PCM audio in MP4, try MKV.
 
 <p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="Filename preview, time options, naming formats and prefix switch"></a></p>
 

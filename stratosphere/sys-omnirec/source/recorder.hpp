@@ -115,7 +115,7 @@ struct Recorder {
         // Cover the final video frame even if audio stopped before the file did.
         const bool padded=silenceUntil(clockSamples(last)+48000/rate,last);
         bool patched=true;
-        if(padded && mp4) patched=mux.finish(sink,stopTime,tailMs);
+        if(padded && mp4) patched=mux.finish(sink,stopTime,tailMs,width,height,sps,ns,pps,np);
         else if(padded && stopTime.posix && endSlot) {
             unsigned char tag[omnirec::dates::EndSize];
             omnirec::dates::Tags::finish(tag,stopTime);
@@ -193,7 +193,7 @@ struct Recorder {
             tailMs=endSlot=0;
             ++partIndex;
             if(mp4) {
-                if(!mux.start(sink,width,height,soundEnabled,sps,ns,pps,np,recordingId,partIndex)) return false;
+                if(!mux.start(sink,soundEnabled,recordingId,partIndex)) return false;
             } else {
                 if(!mkv_start_ex(&sink,width,height,rate)) return false;
                 const omnirec::dates::Tags tags(sink.startTime,recordingId,partIndex);

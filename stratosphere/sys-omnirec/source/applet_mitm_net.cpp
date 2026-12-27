@@ -136,7 +136,7 @@ struct Storage {
         }
         filePath(path,prefix,serial?serial+1:0);
         if(R_FAILED(fs::CreateFile(path,0))) return false;
-        if(R_FAILED(fs::OpenFile(&file,path,fs::OpenMode_Write|fs::OpenMode_AllowAppend))) {
+        if(R_FAILED(fs::OpenFile(&file,path,fs::OpenMode_Write|fs::OpenMode_AllowAppend|(mp4?fs::OpenMode_Read:0)))) {
             // Only this newly created, still-empty file belongs to this attempt.
             static_cast<void>(fs::DeleteFile(path));
             return false;
@@ -373,6 +373,21 @@ struct Storage {
         return submit(true);
     }
     bool flush() { return drain(true); }
+    // Drain once before reusing buffer for MP4 index assembly. No new
+    // jobs can be published until the recorder has closed this part.
+    bool beginIndex(uint64_t end) {
+        if(!mp4 || !drain() || end<position() || end>UINT32_MAX) return false;
+        if(R_FAILED(fs::SetFileSize(file,end))) return false;
+        allocated=offset=static_cast<s64>(end);
+        return true;
+    }
+    bool indexRead(uint64_t at,u8 *dst,size_t n) {
+        size_t got=0;
+        return at+n<=position() && R_SUCCEEDED(fs::ReadFile(&got,file,at,dst,n)) && got==n;
+    }
+    bool indexWrite(uint64_t at,const u8 *src,size_t n) {
+        return at+n<=position() && R_SUCCEEDED(fs::WriteFile(file,at,src,n,fs::WriteOption::None));
+    }
     bool patchEnd(uint64_t at,const unsigned char* data,size_t n) {
         return drain() && R_SUCCEEDED(fs::WriteFile(file,at,data,n,fs::WriteOption::None));
     }
