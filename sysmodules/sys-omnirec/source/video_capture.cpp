@@ -1921,7 +1921,6 @@ namespace ams::mitm::applet {
     size_t VicBounceBufferSize() { return VicBounceOverlayOff; }
 
     constinit bool g_dump_armed    = false;
-    constinit u32  g_probe_delay_s = 120;
 
     constinit std::atomic<u32> g_queue_count{0};
     constinit std::atomic<s32> g_queue_slot{-1};
@@ -2060,6 +2059,20 @@ namespace ams::mitm::applet {
         alignas(os::ThreadStackAlignment) constinit u8 g_vic_stack[24_KB];   /* v0.7.13: 32, 10 used streaming with screenshots */
         constinit os::ThreadType g_vic_thread;
 
+    // HasService does not open the driver or block on an unregistered port.
+    // Hold SM only for this check, never across a sleep or a memory loan.
+    static bool DriverRegistered(const char *name) {
+        bool present = false;
+        return R_SUCCEEDED(sm::HasService(&present, sm::ServiceName::Encode(name))) && present;
+    }
+
+    static const char *ReadyDriver() {
+        SmUse sm;
+        if (!sm.ok()) return nullptr;
+        if (DriverRegistered("nvdrv:t")) return "nvdrv:t";
+        return DriverRegistered("nvdrv:s") ? "nvdrv:s" : nullptr;
+    }
+
     void RunVicBlit(s32 slot) {
         /* v0.7.14: with home_menu on, no game is needed (the HOME menu streams) */
         if (!g_vic_armed || (!g_game_surface.armed && !g_ui_stream_armed)) { return; }
@@ -2078,6 +2091,8 @@ namespace ams::mitm::applet {
          * nvdrv, no channels - until a viewer reads. With no viewer the module
          * then holds only its image and static buffers in the Applet group,
          * and the web applet test shows whether that alone fits. */
+        const char *nv_svc = nullptr;
+        bool engineReady = false;
         for (u32 heap_fails = 0;; ++heap_fails) {
         if (g_live_armed && g_release_mode) {
             if (heap_fails == 0) { LogLine("   capture: idle, engines released"); }
@@ -2087,10 +2102,16 @@ namespace ams::mitm::applet {
                 for (;;) {
                     UsbFollowStreamSwitch();
                     if (UsbViewerPresent(300)) {
+                        if (!nv_svc) nv_svc = ReadyDriver();
+                        if (!nv_svc) {
+                            SetViewerReason(ViewerReason_Services);
+                            os::SleepThread(TimeSpan::FromMilliSeconds(200));
+                            continue;
+                        }
                         /* v0.7.14: the HOME menu streams too (home_menu = 1) */
                         /* v0.7.17: not while a web applet's menu is over the game (WebMenuUp) */
                         if (WebMenuUp()) {
-                            SetViewerReason(ViewerReason_AppletOpen);
+                            SetViewerReason(ViewerReason_Web);
                             /* v0.7.16 review: once - every 100 ms it wrote the log and last.txt (41 lines with the eShop open 6 s) */
                             static const char *const WebMenuStage = "vb:web_menu";
                             if (g_vic_stage.load(std::memory_order_relaxed) != WebMenuStage) { VicStage(WebMenuStage); }
@@ -2145,7 +2166,7 @@ namespace ams::mitm::applet {
                 }
                 if (!said_busy) { LogLine("   engines: %s - waiting for it to close", hold ? "an applet is starting" : "an applet holds the Applet pool"); said_busy = true; }
                 VicStage("vb:applet_busy");
-                SetViewerReason(KeyboardHoldsStream() ? ViewerReason_Keyboard : ViewerReason_AppletOpen);
+                SetViewerReason(KeyboardHoldsStream() ? ViewerReason_Keyboard : hold ? ViewerReason_AppletOpen : ViewerReason_NoMemory);
                 os::SleepThread(TimeSpan::FromMilliSeconds(hold && AlbumHoldPending() ? 50 : 250));
             }
             g_applet_needs_memory.store(false, std::memory_order_relaxed);
@@ -2178,16 +2199,16 @@ namespace ams::mitm::applet {
          * nvmap objects are bound to an AppletResourceUserId, so importing
          * another process's buffer plausibly needs the aruid bits we lack. */
         ::Result rc = 0;
-        const char *nv_svc = "nvdrv:t";
+        if (!nv_svc) nv_svc = "nvdrv:t";
         /* v0.7.14: up here so the failures below can jump to close_sess */
         u64 &nv_tmem_size = g_nv_tmem_size;
         {
             SmUse sm_nv;   /* v0.7.10: sm only for this (the live loop never returns) */
-            rc = smGetService(std::addressof(g_nv_srv), "nvdrv:t");
-            if (R_FAILED(rc)) {
+            rc = sm_nv.ok() ? smGetService(std::addressof(g_nv_srv), nv_svc) : MAKERESULT(Module_Libnx,LibnxError_NotInitialized);
+            if (R_FAILED(rc) && sm_nv.ok() && std::strcmp(nv_svc,"nvdrv:t")==0 && DriverRegistered("nvdrv:s")) {
                 LogLine("   nvdrv:t unavailable rc=0x%x - falling back", rc);
-                rc = smGetService(std::addressof(g_nv_srv), "nvdrv:s");
                 nv_svc = "nvdrv:s";
+                rc = smGetService(std::addressof(g_nv_srv), nv_svc);
             }
         }
         LogLine("   using %s rc=0x%x", nv_svc, rc);
@@ -2395,6 +2416,7 @@ namespace ams::mitm::applet {
                 goto close_vic;
             }
 
+            engineReady = true;
             /* Paint a recognisable pattern into the source we own, so a correct
              * blit is provable byte-for-byte rather than just "non-zero". */
             for (u32 y = 0; y < DstH; y++) {
@@ -2506,6 +2528,7 @@ namespace ams::mitm::applet {
         if (self_addr != 0) { UnmapCmdBuffer(vfd, self_handle); }
         NvClose(vfd);
     close_sess:
+        if (!engineReady) SetViewerReason(ViewerReason_EngineRetry);
         serviceClose(std::addressof(g_nv_srv));
         /* back with the donor's memory: closed when the donor goes, or used
          * again if that memory is kept for the next stream (an unmap refused) */
@@ -3567,6 +3590,7 @@ namespace ams::mitm::applet {
              * it (upside down) and the console went down a second later */
             if (WebAppletOpen()) {
                 static bool said = false;
+                SetViewerReason(ViewerReason_Web);
                 if (!said) { LogLine("   live-ui: a web applet is open - the HOME menu is not streamed meanwhile"); said = true; }
                 return false;
             }
@@ -3597,6 +3621,7 @@ namespace ams::mitm::applet {
                     return false;   /* not a vi UI session; applet_target path runs next */
                 }
                 static bool said = false;
+                SetViewerReason(ViewerReason_HomeBuffer);
                 if (!said) { LogLine("   live-ui: vi's shared buffer not found - the HOME menu is not streamed"); said = true; }
                 return false;
             }
@@ -3611,6 +3636,7 @@ namespace ams::mitm::applet {
             const u64 f0 = armTicksToNs(armGetSystemTick());
             if (const Result ra = ::ams::svc::DebugActiveProcess(std::addressof(dbg), vpid); R_FAILED(ra)) {
                 ::omnirec::captureDebug.failed(ra.GetValue());
+                SetViewerReason(ViewerReason_Attach);
                 LogLine("   live-ui: attach to vi rc=0x%x", ra.GetValue());
                 os::SleepThread(TimeSpan::FromSeconds(5));
                 return false;
@@ -3619,7 +3645,12 @@ namespace ams::mitm::applet {
             u32 nev = 0;
             const Result rr = DbgResume(dbg, std::addressof(nev));
             const u64 held_us = (armTicksToNs(armGetSystemTick()) - f0) / 1000;
-            if (R_FAILED(rr)) { DbgDetach(dbg); os::SleepThread(TimeSpan::FromSeconds(2)); return false; }
+            if (R_FAILED(rr)) {
+                DbgDetach(dbg);
+                SetViewerReason(ViewerReason_Attach);
+                os::SleepThread(TimeSpan::FromSeconds(2));
+                return false;
+            }
             DebugPumpStart(dbg);
             ++sessions;
             g_live_sessions.store(sessions, std::memory_order_relaxed);
@@ -3802,6 +3833,7 @@ namespace ams::mitm::applet {
                 }
                 if (said_off) { LogLine("   live: turned on (overlay)"); said_off = false; said_wait_viewer = said_wait_game = false; }
                 if (!UsbViewerPresent(300)) {
+                    if (!said_wait_viewer) SetViewerReason(ViewerReason_Starting);
                     homeProbe={};
                     retry_present=false;
                     g_live_state.store(LiveState_WaitViewer, std::memory_order_relaxed);
@@ -3898,7 +3930,6 @@ namespace ams::mitm::applet {
                         }
                     }
                     g_live_state.store(LiveState_WaitGame, std::memory_order_relaxed);
-                    SetViewerReason(!have_app ? ViewerReason_NoGame : (pid.value == skip_pid ? (skip_big ? ViewerReason_TooBig : ViewerReason_NotFound) : ViewerReason_GameHidden));
                     /* App alive but not presenting: often a load screen, not HOME.
                      * Tear the donor down when HomeDetachShouldFire confirms
                      * (HOME button / Album / applet) or the fallback stall elapses.
@@ -3906,6 +3937,11 @@ namespace ams::mitm::applet {
                      * v0.7.17: loading with home_menu idle keeps engines through
                      * title-list handoffs (Duke Nukem, Super Mario 3D All-Stars). */
                     const bool web_menu = have_app && WebMenuUp();
+                    if (web_menu) SetViewerReason(ViewerReason_Web);
+                    else if (have_app && pid.value == skip_pid)
+                        SetViewerReason(skip_big ? ViewerReason_TooBig : ViewerReason_NotFound);
+                    else if (have_app) SetViewerReason(ViewerReason_GameHidden);
+                    else if (!g_ui_stream_armed) SetViewerReason(ViewerReason_NoGame);
                     /* SwitchU: no vi shared buffer says the HOME menu is idle -
                      * its menu not running says the same, the game is in front
                      * and loading. The 5 s fallback tore the setup down while
@@ -3992,6 +4028,7 @@ namespace ams::mitm::applet {
                 g_live_sessions.store(sessions, std::memory_order_relaxed);
                 ::ams::svc::Handle dbg = ::ams::svc::InvalidHandle;
                 if (!DmAttach(pid.value, std::addressof(dbg))) {
+                    SetViewerReason(ViewerReason_Attach);
                     LogLine("   live[%u]: no attach to pid %llu (direct failed, dmnt not holding it) - retrying in 5 s", sessions,
                             static_cast<unsigned long long>(pid.value));
                     os::SleepThread(TimeSpan::FromSeconds(5));
@@ -4030,10 +4067,12 @@ namespace ams::mitm::applet {
                         static_cast<unsigned long long>(slot_base), static_cast<unsigned long long>(frozen_us), nev, rc.GetValue());
                 if (R_FAILED(rc)) {
                     DbgDetach(dbg);
+                    SetViewerReason(ViewerReason_Attach);
                     os::SleepThread(TimeSpan::FromSeconds(2));
                     continue;
                 }
                 if (!found) {
+                    SetViewerReason(ViewerReason_NotFound);
                     DbgDetach(dbg);
                     skip_pid = pid.value;
                     skip_gen = geo.generation;
@@ -10251,12 +10290,14 @@ namespace ams::mitm::applet {
             }
             for (;;) {
                 os::SleepThread(TimeSpan::FromMilliSeconds(200));
+                // Main publishes the registry after vi:u and the display workers
+                // are installed. Keep an early game request queued until then.
+                if (!drain::ready.load()) continue;
                 UsbFollowStreamSwitch();
                 /* v0.7.14: with home_menu = 1 the engines do not wait for the
                  * first game's present - the HOME menu streams from boot
                  * (test2: nothing until a game was opened) */
-                if (!ui_started && g_ui_stream_armed && g_live_armed && g_vic_pending.load(std::memory_order_acquire) < 0 &&
-                    armTicksToNs(armGetSystemTick()) >= static_cast<u64>(g_probe_delay_s) * UINT64_C(1000000000)) {
+                if (!ui_started && g_ui_stream_armed && g_live_armed && g_vic_pending.load(std::memory_order_acquire) < 0) {
                     ui_started = true;
                     LogLine("live: home_menu - starting without waiting for a game");
                     g_last_slot = 0;

@@ -649,9 +649,6 @@ namespace ams {
                                           std::memory_order_relaxed);
         }
 
-        /* Numeric option out of the arm file: "wait=180" delays the probe so
-         * there is time to actually get into a race before it fires. M39 probed
-         * at ~50 s, which is still the title screen. */
         u32 ArmFileNumber(const char *key, u32 def) {
             LoadArm();
             return mitm::applet::armfile::Number(g_arm_buf, g_arm_len, key, def);
@@ -1191,7 +1188,6 @@ namespace ams {
         mitm::applet::g_stream_auto   = (mitm::applet::g_stream_w == 0 ||
                                          mitm::applet::g_stream_h == 0);
         mitm::applet::g_stream_frames = ArmFileNumber("sframes", 600);
-        mitm::applet::g_probe_delay_s = ArmFileNumber("wait", 120);
         mitm::applet::LogLine("capture: output=SD VIC=%d blit=%d HOME=%d audio=%d",
                               mitm::applet::g_vic_armed,mitm::applet::g_vic_execute,
                               mitm::applet::g_ui_stream_armed,mitm::applet::g_audio_enabled.load());
@@ -1363,7 +1359,7 @@ namespace ams::mitm::applet {
     void UsbCancelIn();
 
     namespace {
-        constinit std::atomic<u32> g_viewer_reason{0};
+        constinit std::atomic<u32> g_viewer_reason{ViewerReason_Starting};
 
         bool UsbPostWait(void *buf, u32 size, u32 timeout_ms) {
             u32 urb = 0;
@@ -1420,6 +1416,32 @@ namespace ams::mitm::applet {
     }
 
     void SetViewerReason(ViewerReason r) { g_viewer_reason.store(r, std::memory_order_relaxed); }
+
+    // Read only while building a waiting overlay snapshot. Never translate on the worker.
+    const char *CaptureWaitStatus() {
+        if (!drain::ready.load()) return "Waiting for capture services";
+        switch (g_viewer_reason.load(std::memory_order_relaxed)) {
+            case ViewerReason_None:       return "Waiting for keyframe";
+            case ViewerReason_Services:   return "Waiting for graphics driver";
+            case ViewerReason_Starting:   return "Starting capture";
+            case ViewerReason_NoGame:
+            case ViewerReason_HomeBuffer: return "Waiting for HOME frame";
+            case ViewerReason_GameHidden: return "Waiting for game frame";
+            case ViewerReason_AppletOpen: return "Waiting for system app";
+            case ViewerReason_Web:        return "Waiting for browser to close";
+            case ViewerReason_Keyboard:   return "Waiting for keyboard to close";
+            case ViewerReason_NoMemory:   return "Waiting for applet memory";
+            case ViewerReason_Attach:     return "Cannot attach to process";
+            case ViewerReason_NotFound:   return "Frame buffer not found";
+            case ViewerReason_Excluded:   return "Game excluded";
+            case ViewerReason_Unsupported: return "Unsupported firmware";
+            case ViewerReason_Wedged:     return "Video engine stalled";
+            case ViewerReason_EngineRetry:return "Capture setup failed";
+            case ViewerReason_TooBig:     return "Source exceeds 1080p";
+            case ViewerReason_Off:        return "Capture disabled";
+            default:                      return nullptr;
+        }
+    }
 
     /* v0.7.24: "SFTG" - the viewer's Report a problem button. The report goes
      * in pieces flagged audio + report (256) with rate 0, which no viewer

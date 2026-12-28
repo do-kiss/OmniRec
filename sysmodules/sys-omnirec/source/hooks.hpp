@@ -18,6 +18,8 @@ uint64_t hudPacket();
 uint32_t shortcutConfig();
 bool sessionEnabled();
 uint32_t captureMapping(uint64_t pad,bool& cached);
+uint64_t feedbackDeadline(uint64_t now);
+bool retainLightService();
 bool captureHeld(bool shared,bool allowTap,bool& fast);
 void shortcutInput(bool down,bool completed);
 void openingMenu(bool opening);

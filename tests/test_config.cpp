@@ -12,7 +12,7 @@ struct FailRename : OverlayFile {
     }
 };
 int main() {
-    char buffer[768];
+    char buffer[1024];
     for(unsigned i=0;i<24000;i++) {
         unsigned raw=withMode((i%3)|((i&7)<<2 & 12)|((i&24)<<4),i%KeyCount);
         raw=withTransparency(withCountdown(raw,i%6),i%101);
@@ -21,7 +21,18 @@ int main() {
         Config input{{raw,(i/6)%101,bool(i%3),uint8_t(i%3),uint8_t(i%31)},bool(i%2)},out{};
         input.logging=bool(i%3);
         input.recording.layers=i&AllLayers;
+        const auto scene=i%feedback::Count;
+        auto& e=input.controller.scenes[scene];
+        if(scene==feedback::Running) e.light=feedback::Slow;
+        else e={uint8_t(i/5%5),uint8_t(1+i%100),uint8_t(i%6),uint8_t(1+i/11%5)};
+        if(scene==feedback::Countdown) {
+            e.cadence=(i/6)%2?feedback::EachSecond:feedback::Once;
+            e.repeats=1;
+        }
+        e.brightness=1+(i/5)%15;
+        e.speed=(i/75)%feedback::speeds;
         assert(encode(input,buffer,sizeof buffer) && decode(buffer,out));
+        assert(out.controller.scenes[scene].pack()==e.pack());
         assert(input.recording.config==out.recording.config);
         assert(input.recording.countdownAlpha==out.recording.countdownAlpha);
         assert(input.recording.mp4==out.recording.mp4 && input.recording.layers==out.recording.layers);
@@ -38,6 +49,27 @@ int main() {
     assert(shortcutMode(disk.recording.config)==Capture && disk.recording.replay==1 &&
            gapMs(disk.recording.gapStep)==180);
     assert(!disk.logging);
+    feedback::Effect previousLed{};
+    assert(readEffect("short,75,single,2",feedback::Start,previousLed));
+    assert(previousLed.brightness==10 && previousLed.speed==2);
+    for(auto bad:{"short,75,single,2,7","short,75,single,2,0,1","off,50,solid,1,16,3",
+                  "short,75,single,2,1,0","short,75,single,2,1,6","short,75,single,2,1,3,4"})
+        assert(!readEffect(bad,feedback::Start,previousLed));
+    for(auto& scene:disk.controller.scenes) assert(!scene.enabled() && scene.strength==70);
+    assert(encode(disk,buffer,sizeof buffer));
+    const View all(buffer);
+    const auto cut=all.find("[controller]");
+    assert(cut!=View::npos);
+    Config defaults{};
+    assert(decode(all.substr(0,cut),defaults));
+    for(auto& scene:defaults.controller.scenes) assert(!scene.enabled() && scene.strength==70);
+    assert(decode(std::string(all.substr(0,cut))+"[controller]\nstart = short,50,off,1,10,3\n",defaults));
+    assert(defaults.controller.scenes[feedback::Start].strength==50);
+    assert(defaults.controller.scenes[feedback::Saved].strength==70);
+    assert(!decode(std::string(all)+"failed = off,100,off,1\n",defaults));
+    assert(!decode(std::string(all.substr(0,cut))+"[controller]\nrecording = short,50,off,1\n",defaults));
+    assert(!setEffect<OverlayFile>(feedback::Start,{feedback::Short,101,0,1}));
+    assert(setEffect<OverlayFile>(feedback::Start,{feedback::Double,73,feedback::Breathe,4,7,4}));
     const bool enabled=true;
     assert(change<OverlayFile>(nullptr,nullptr,&enabled));
     Preferences previous{withMode(Default|4|8,5),88};
@@ -63,6 +95,8 @@ int main() {
            countdown(disk.recording.config)==1 && disk.recording.mp4 && disk.recording.replay==2 && disk.recording.gapStep==30 && disk.recording.layers==(AllLayers^layerBit(VideoLayer::Overlays)));
     assert(saveRecording(formatRequest(disk.recording.config,false)));
     assert(readConfig<OverlayFile>(disk) && !disk.recording.mp4 && disk.recording.countdownAlpha==42);
+    const feedback::Effect expected{feedback::Double,73,feedback::Breathe,4,7,4};
+    assert(disk.controller.scenes[feedback::Start].pack()==expected.pack());
     assert(!saveRecording(updateRequest(Default,101)));
     fs::rename(file,backup);
     assert(loadHistory(mode) && mode);

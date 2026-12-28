@@ -79,7 +79,6 @@ namespace ams::mitm::applet::armfile {
      *                                                  frames + on request, when longer than
      *                                                  keyframe_interval; default 240, 0 off)
      *   max_resolution    = 1080 | 720               -> cap720 at 720
-     *   start_delay       = seconds after boot       -> wait= (default 20)
      *   audio             = 1 | 0 (default 1)        -> audio    (v0.3: game audio from grc:d)
      *   usb_mode          = viewer | webcam          -> uvc      (v0.4: a UVC camera, read at boot)
      *   encoder_test      = 1                        -> nvab     (v0.6: the bitrate experiment; not in the manager)
@@ -154,7 +153,7 @@ namespace ams::mitm::applet::armfile {
 
     /* the arm tokens for a release install; returns the length written */
     inline size_t BuildReleaseArm(const char *ini, size_t n, char *out, size_t cap) {
-        unsigned qp = 20, gop = 60, wait = 20, u = 0;
+        unsigned qp = 20, gop = 60, u = 0;
         bool cap720 = false, audio = true, uvc = false, uvcraw = false, nvab = false, net = false, nohb = false, nodethome = false, screenoff = false, earlyoff = false, earlyab = false, midoff = false, midon = false, midab = false, homemenu = false, overlays = false, hbdocked = false, vinput = false, scale1080 = false, memboost = false, anycore = false;
         char v[32];
         if (IniValue(ini, n, "quality", v, sizeof(v))) {
@@ -166,7 +165,6 @@ namespace ams::mitm::applet::armfile {
         int usbgop = -1;               /* not set: the module's default (gop.hpp) */
         if (IniValue(ini, n, "usb_keyframe_interval", v, sizeof(v)) && ParseUnsigned(v, &u) && u <= 250) { usbgop = static_cast<int>(u); }
         if (IniValue(ini, n, "max_resolution", v, sizeof(v)) && std::strcmp(v, "720") == 0) { cap720 = true; }
-        if (IniValue(ini, n, "start_delay", v, sizeof(v)) && ParseUnsigned(v, &u) && u <= 600) { wait = u; }
         if (IniValue(ini, n, "audio", v, sizeof(v)) && std::strcmp(v, "0") == 0) { audio = false; }
         if (IniValue(ini, n, "usb_mode", v, sizeof(v)) && std::strcmp(v, "webcam") == 0) { uvc = true; }
         if (IniValue(ini, n, "encoder_test", v, sizeof(v)) && std::strcmp(v, "1") == 0) { nvab = true; }
@@ -205,8 +203,8 @@ namespace ams::mitm::applet::armfile {
         char volbuf[24] = "";
         if (volume != 100) { std::snprintf(volbuf, sizeof(volbuf), " streamvol=%u", volume); }
         /* one transport: "usb" (the viewer or, with uvc, the webcam) or "net" */
-        const int w = std::snprintf(out, cap, "vic exec dbg %s live nvqp=%u nvgop=%u wait=%u%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
-                                    net ? "net" : "usb", qp, gop, wait, cap720 ? " cap720" : "", audio ? " audio" : "",
+        const int w = std::snprintf(out, cap, "vic exec dbg %s live nvqp=%u nvgop=%u%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+                                    net ? "net" : "usb", qp, gop, cap720 ? " cap720" : "", audio ? " audio" : "",
                                     uvc ? " uvc" : "", uvcraw ? " uvcraw" : "", nvab ? " nvab" : "", nohb ? " nohb" : "",
                                     nodethome ? " nodethome" : "", screenoff ? " screenoff" : "",
                                     earlyoff ? " earlyoff" : "", earlyab ? " earlyab" : "", midoff ? " midoff" : midon ? " midon" : midab ? " midab" : "", homemenu ? " homemenu" : "", overlays ? " overlays" : "",

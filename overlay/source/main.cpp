@@ -9,6 +9,7 @@
 #include "hud_language.h"
 #include "history.hpp"
 #include "overlay_config.hpp"
+#include "feedback_hid.hpp"
 #include "timestamps.hpp"
 #include <cmath>
 #include <thread>
@@ -36,7 +37,7 @@ static void menuHeartbeat(bool fast=false) {
         saveStart=confirmed=packetTick=packet=0;
         return;
     }
-    if(packetTick && now-packetTick<((packet&15)==10?15u:(fast || saveStart)?25u:120u)) return;
+    if(packetTick && now-packetTick<((packet&15)==10 || (packet&15)==2?15u:(fast || saveStart)?25u:120u)) return;
     packetTick=now;
     sendMenuPixels=false;
     if(R_FAILED(serviceDispatchOut(&server,31,packet))) {
@@ -45,7 +46,7 @@ static void menuHeartbeat(bool fast=false) {
     }
     const auto scene=packet&15;
     const bool saving=scene>=5 && scene<=8;
-    sendMenuPixels=(scene==0 || scene==1 || scene==4) && (packet&0x80000000u);
+    sendMenuPixels=(scene==0 || scene==1 || scene==2 || scene==4) && (packet&0x80000000u);
     if(sendMenuPixels) packet&=0x7fffffffu;
     if(!saveStart && saving && (packet&0x80000000u)) saveStart=now;
     if(!saveStart) return;
@@ -226,11 +227,13 @@ static bool loadCatalog(hist::Catalog& out) {
     return ok;
 }
 #include "history_details.hpp"
+static void drawPreviewRing(Renderer *r);
 class RecorderFrame : public tsl::elm::HeaderOverlayFrame {
     tsl::Gui *owner;
     const bool history;
     bool showingBootHint=false;
 public:
+    bool previewControls=false,previewEnabled=false;
     const bool *showNames=nullptr;
     Item *module=nullptr;
     Heading *settingsTitle=nullptr;
@@ -255,7 +258,7 @@ public:
                                :("\uE0E1"+ult::GAP_2+ult::BACK);
         const auto select="\uE0E0"+ult::GAP_2+(onModule?(locked?tr("Locked"):tr("Toggle")):ult::OK);
         // Same D-pad glyphs as libultrahand KEYS_INFO (DLEFT / DRIGHT).
-        const auto page=(history?"\uE0ED":"\uE0EE")+ult::GAP_2+(history?tr("Home"):tr("Recordings"));
+        const auto page=previewControls?(""+ult::GAP_2+tr("Preview")):(history?"\uE0ED":"\uE0EE")+ult::GAP_2+(history?tr("Home"):tr("Recordings"));
         ult::noClickableItems.store(false);
         // The history page uses the first footer touch slot for ZL.
         const auto footer=layout::footer(r,{back,select,page},tsl::cfg::FramebufferWidth-60);
@@ -269,22 +272,23 @@ public:
         ult::nextPageWidth.store(keys[2].width+gap);
         ult::hasNextPageButton.store(true);
         const bool touched[]={ult::touchingBack.load(),ult::touchingSelect.load(),ult::touchingNextPage.load()};
-        static const std::vector<std::string> zl={""};
+        static const std::vector<std::string> zl={""},yButton={""};
         for(int i=0;i<3;i++) {
             const auto& key=keys[i];
-            const bool dim=i==1 && locked;
-            if(touched[i]) r->drawRoundedRect(x-gap/2+1,tsl::cfg::FramebufferHeight-72,
+            const bool dim=(i==1 && locked) || (i==2 && previewControls && !previewEnabled);
+            if(touched[i] && !dim) r->drawRoundedRect(x-gap/2+1,tsl::cfg::FramebufferHeight-72,
                 key.width+gap-2,73,12,r->a(tsl::clickColor));
             if(key.overflow) r->enableScissoring(x,648,key.width,72);
             const int keyX=x-layout::offset(key.overflow,uiTime());
-            r->drawStringWithColoredSections(key.text,false,history && !i?zl:tsl::s_footerSpecialChars,
+            r->drawStringWithColoredSections(key.text,false,previewControls && i==2?yButton:history && !i?zl:tsl::s_footerSpecialChars,
                 keyX,693,key.font,dim?tsl::unfocusedColor:tsl::bottomTextColor,dim?tsl::unfocusedColor:tsl::buttonColor);
             if(key.overflow) r->disableScissoring();
             x+=key.width+gap;
         }
         if(m_header) m_header->frame(r);
         if(m_contentElement) m_contentElement->frame(r);
-        if(history) drawPageSave(r);
+        if(history || previewControls) drawPageSave(r);
+        if(previewControls && !saveStart && (packet&15)!=10) drawPreviewRing(r);
         tsl::drawEdgeSeparator(r);
         submitMenu(r);
     }
@@ -521,16 +525,137 @@ public:
     }
 };
 
+template<class Slider,bool Compact=true>
+class DependentBar : public LocalBar<Slider> {
+    using Base=LocalBar<Slider>;
+public:
+    using Base::Base;
+    bool disabled=false;
+    void layout(u16 x,u16 y,u16 w,u16 h) override {
+        Base::layout(x,y,w,h);
+        if constexpr(Compact) this->setBoundaries(this->getX(),this->getY(),this->getWidth(),72);
+    }
+    tsl::elm::Element *requestFocus(tsl::elm::Element *old,tsl::FocusDirection dir) override {
+        return disabled?nullptr:Base::requestFocus(old,dir);
+    }
+    bool handleInput(u64 down,u64 held,const HidTouchState& touch,HidAnalogStickState l,HidAnalogStickState r) override {
+        return !disabled && Base::handleInput(down,held,touch,l,r);
+    }
+    bool onTouch(tsl::elm::TouchEvent event,s32 x,s32 y,s32 px,s32 py,s32 ix,s32 iy) override {
+        return !disabled && Base::onTouch(event,x,y,px,py,ix,iy);
+    }
+    void draw(Renderer *r) override {
+        if(!disabled) return Base::draw(r);
+        const int x=this->barX(),y=this->barCenterY(),w=this->barWidth();
+        const auto grey=tsl::unfocusedColor;
+        r->drawUniformRoundedRect(x,y-3,w,7,Renderer::a(tsl::trackBarEmptyColor));
+        const auto index=this->getIndex();
+        const auto steps=this->m_numSteps-1;
+        std::string value;
+        if constexpr(std::is_same_v<Slider,tsl::elm::NamedStepTrackBarV2>) {
+            value=this->m_stepDescriptions[index];
+            for(int i=0;i<=steps;i++) r->drawRect(x+w*i/steps,y-9,1,8,Renderer::a(tsl::trackBarEmptyColor));
+        } else value=std::to_string(this->getProgress())+this->m_units;
+        r->drawCircle(x+w*index/steps,y,13,true,Renderer::a(grey));
+        const auto right=int(this->getWidth())-17-layout::width(r,value,16);
+        paintLine(r,layout::fit(r,this->m_labelShown,right-x-12,16),x,this->getY()+30,grey);
+        r->drawString(value,false,right,this->getY()+30,16,grey);
+    }
+};
+using OpacityBar=DependentBar<tsl::elm::TrackBarV2,false>;
+#include "feedback_ui.hpp"
+class IndicatorsMenu : public tsl::Gui {
+    u32 &config,&countAlpha;
+    Heading *notice;
+    tsl::elm::TrackBarV2 *delay,*place;
+    OpacityBar *alpha,*countBar;
+    std::vector<std::string> slots{tr("Off"),tr("Top left"),tr("Top center"),tr("Top right"),tr("Bottom left"),tr("Bottom center"),tr("Bottom right")};
+    std::vector<std::string> delaySteps{tr("Off"),formatLabel("{n} s","1"),formatLabel("{n} s","2"),formatLabel("{n} s","3"),formatLabel("{n} s","4"),formatLabel("{n} s","5")};
+    Item *countdownRow=nullptr;
+    void updateCountdownRow(unsigned seconds) {
+        countBar->disabled=seconds==0;
+        if(!countdownRow || countdownRow->isLocked==(seconds==0)) return;
+        countdownRow->isLocked=seconds==0;
+        if(countdownRow->isLocked) {
+            countdownRow->setTextColor(tsl::unfocusedColor);
+            countdownRow->setValueColor(tsl::unfocusedColor);
+        } else {
+            countdownRow->clearTextColor();
+            countdownRow->clearValueColor();
+        }
+    }
+    void refresh() {
+        updateCountdownRow(omnirec::countdown(config));
+        delay->setValueAndIndex(omnirec::countdown(config));
+        alpha->setValueAndIndex(omnirec::transparency(config));
+        countBar->setValueAndIndex(countAlpha);
+        place->setValueAndIndex(omnirec::capsuleStep(config));
+        alpha->disabled=!omnirec::capsuleStep(config);
+        notice->setText(tr("On-screen cues"));
+    }
+    void save(u32 raw,u32 nextCount=101) {
+        if(nextCount==101) nextCount=countAlpha;
+        u32 rc=0;
+        if(!sendSettings(omnirec::updateRequest(raw,nextCount),rc) || rc) {
+            refresh();
+            notice->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+            return;
+        }
+        config=raw;
+        countAlpha=nextCount;
+        refresh();
+    }
+public:
+    IndicatorsMenu(u32 &value,u32 &percent):config(value),countAlpha(percent) {}
+    tsl::elm::Element *createUI() override {
+        auto frame=new Frame(tr("Visuals and haptics"));
+        auto list=new List();
+        notice=new Heading(tr("On-screen cues"));
+        list->addItem(notice);
+        delay=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Countdown"),"",delaySteps,
+            nullptr,nullptr,{},"",true,true);
+        auto percent=[](const char *label) {
+            return new OpacityBar(label,"",0,100,"%",nullptr,nullptr,{},"",false,false,-1,true,true);
+        };
+        countBar=percent(tr("Countdown transparency"));
+        alpha=percent(tr("Badge transparency"));
+        auto bind=[this,list](tsl::elm::TrackBarV2 *bar) {
+            bar->setSimpleCallback([this,bar](s16 value,s16) {
+                if(bar==delay) updateCountdownRow(value);
+                if(bar==place) alpha->disabled=!value;
+                if((bar==alpha && alpha->disabled) || (bar==countBar && countBar->disabled)) return;
+                if(!bar->isFinalUpdate()) return;
+                if(bar==countBar) {
+                    if(u32(value)!=countAlpha) save(config,value);
+                } else {
+                    const auto raw=bar==delay?omnirec::withCountdown(config,value):
+                                   bar==place?omnirec::withCapsuleStep(config,value):
+                                              omnirec::withTransparency(config,value);
+                    if(raw!=config) save(raw);
+                }
+            });
+            list->addItem(bar);
+        };
+        bind(delay);
+        bind(countBar);
+        place=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Recording badge"),"",slots,
+            nullptr,nullptr,{},"",true,true);
+        bind(place);
+        bind(alpha);
+
+        omnirec::ini::Config cfg{};
+        if(omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) countdownRow=addFeedback(list,cfg);
+        refresh();
+        frame->setContent(list);
+        return frame;
+    }
+};
 class Settings : public tsl::Gui {
     Item *quality,*resolution,*rate,*sound,*combo,*naming,*format,*visibility;
     bool mp4;
     u8 captureStatus,gapStep,layers,lastLayers=255;
     Heading *notice;
-    tsl::elm::TrackBarV2 *delay,*alpha,*countBar,*place;
-    u32 countAlpha;
-    std::vector<std::string> slots{tr("Off"),tr("Top left"),tr("Top center"),tr("Top right"),tr("Bottom left"),tr("Bottom center"),tr("Bottom right")};
-    std::vector<std::string> delaySteps{tr("Off"),formatLabel("{n} s","1"),formatLabel("{n} s","2"),formatLabel("{n} s","3"),formatLabel("{n} s","4"),formatLabel("{n} s","5")};
-    u32 config;
+    u32 countAlpha,config;
     void refresh() {
         const auto rule=omnirec::naming(config);
         visibility->setValue(std::to_string(__builtin_popcount(layers))+" / "+std::to_string(omnirec::LayerCount));
@@ -543,12 +668,8 @@ class Settings : public tsl::Gui {
         resolution->setValue(config&4?"1080p":"720p");
         rate->setValue(config&128?"30 FPS":"60 FPS");
         sound->setValue(config&8?tr("Off"):tr("On"));
-        delay->setValueAndIndex(omnirec::countdown(config));
-        alpha->setValueAndIndex(omnirec::transparency(config));
-        countBar->setValueAndIndex(countAlpha);
-        place->setValueAndIndex(omnirec::capsuleStep(config));
         combo->setValue(glyph(omnirec::shortcutMode(config)));
-        notice->setText(tr("Indicators"));
+        notice->setText(tr("Recording and saving"));
     }
     void save(u32 raw,u32 nextCount=101,bool toggleFormat=false) {
         if(nextCount==101) nextCount=countAlpha;
@@ -582,6 +703,7 @@ public:
                 if(id==7) tsl::changeTo<NamingMenu>(config,mp4);
                 if(id==8) save(config,countAlpha,true);
                 if(id==9) tsl::changeTo<VisibilityMenu>(config,layers);
+                if(id==10) tsl::changeTo<IndicatorsMenu>(config,countAlpha);
                 return true;
             });
             list->addItem(item);
@@ -593,40 +715,12 @@ public:
         rate=row(tr("Max frame rate"),4);
         sound=row(tr("Record audio"),2);
         visibility=row(tr("Recording visibility"),9);
-        list->addItem(new Heading(tr("Recording and saving")));
+        notice=new Heading(tr("Recording and saving"));
+        list->addItem(notice);
         combo=row(tr("Record shortcut"),3);
         naming=row(tr("File naming"),7);
         format=row(tr("File format"),8);
-        notice=new Heading(tr("Indicators"));
-        list->addItem(notice);
-        delay=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Countdown"),"",delaySteps,
-            nullptr,nullptr,{},"",true,true);
-        auto percent=[](const char *label) {
-            return new LocalBar<tsl::elm::TrackBarV2>(label,"",0,100,"%",nullptr,nullptr,{},"",false,false,-1,true,true);
-        };
-        countBar=percent(tr("Countdown transparency"));
-        alpha=percent(tr("Badge transparency"));
-        auto bind=[this,list](tsl::elm::TrackBarV2 *bar) {
-            bar->setSimpleCallback([this,bar](s16 value,s16) {
-                if(!bar->isFinalUpdate()) return;
-                if(bar==countBar) {
-                    if(u32(value)!=countAlpha) save(config,value);
-                } else {
-                    const auto raw=bar==delay?omnirec::withCountdown(config,value):
-                                   bar==place?omnirec::withCapsuleStep(config,value):
-                                              omnirec::withTransparency(config,value);
-                    if(raw!=config) save(raw);
-                }
-            });
-            list->addItem(bar);
-        };
-        bind(delay);
-        bind(countBar);
-        place=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Recording badge"),"",slots,
-            nullptr,nullptr,{},"",true,true);
-        bind(place);
-        bind(alpha);
-
+        row(tr("Visuals and haptics"),10)->setValue(ult::DROPDOWN_SYMBOL);
         omnirec::ini::Config cfg{};
         const bool loaded=omnirec::ini::load<omnirec::ini::OverlayFile>(cfg);
         auto debugTitle=new Heading(tr("Debug"));
@@ -1079,7 +1173,12 @@ class Menu : public tsl::Gui {
             info.enabled && (!strcmp(info.status,"SD error or low space") ||
             !strcmp(info.status,"Write failed") || !strcmp(info.status,"Stream or write error") ||
             !strcmp(info.status,"Saved · Rename failed") || !strcmp(info.status,"Save failed") ||
-            !strcmp(info.status,"No frames")));
+            !strcmp(info.status,"No frames") ||
+            (info.active==1 && !info.fps10 && (
+                !strcmp(info.status,"Cannot attach to process") || !strcmp(info.status,"Frame buffer not found") ||
+                !strcmp(info.status,"Game excluded") || !strcmp(info.status,"Unsupported firmware") ||
+                !strcmp(info.status,"Video engine stalled") || !strcmp(info.status,"Capture setup failed") ||
+                !strcmp(info.status,"Source exceeds 1080p") || !strcmp(info.status,"Capture disabled")))));
         const auto now=clockMs();
         if(previousStatus!=status) { previousStatus=status; statusSince=now; }
         const auto since=occupied?std::max(shakeStart,statusSince):statusSince;
@@ -1149,7 +1248,7 @@ public:
         list->addItem(action);
         frame->settingsTitle=new HomeHeading(tr("Settings"));
         list->addItem(frame->settingsTitle);
-        options=new AutoRow<Item>(tr("Recording settings"));
+        options=new AutoRow<Item>(tr("Recording settings"),ult::DROPDOWN_SYMBOL);
         options->setClickListener([this](u64 b) {
             if(!(b&HidNpadButton_A)) return false;
             if(saveStart || requestPending || (online && info.active)) {
@@ -1286,7 +1385,8 @@ public:
                          disabled?tr("Enable module"):starting?tr("Starting"):"",!disabled);
         if(disabled) action->setValueColor(tsl::Color(15,3,4,15));
         else action->clearValueColor();
-        options->setValue(showSnapshot() && info.active?tr("After recording"):"›",true);
+        if(showSnapshot() && info.active) options->setValue(tr("After recording"),true);
+        else options->setValue(ult::DROPDOWN_SYMBOL);
 
     }
 };
@@ -1302,8 +1402,10 @@ class Recorder : public tsl::Overlay {
         }
     }
     void onShow() override { ++showCount; }
+    void onHide() override { stopPreview(); }
 
     void exitServices() override {
+        stopPreview();
         // libultrahand calls this after exitScreen() has destroyed its layer.
         if(serviceIsActive(&server)) {
             const u32 released=3;

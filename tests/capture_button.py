@@ -82,7 +82,8 @@ auto hidsysSetHidButtonConfigEmbedded=set,hidsysSetHidButtonConfigLeft=set,hidsy
 using u64=uint64_t;
 using u8=uint8_t;
 namespace ams::os {using SdkMutex=std::mutex;}
-struct SmUse {bool ok(){return true;}};
+int smOpens=0;
+struct SmUse {SmUse(){++smOpens;}bool ok(){return true;}};
 void LogLine(const char*,...){}
 constexpr auto HiddbgNpadButton_Capture=1<<19,HidNpadButton_L=1<<6;
 struct HiddbgHdlsSessionId {};
@@ -131,6 +132,8 @@ int hiddbgReleaseHdlsWorkBuffer(HiddbgHdlsSessionId){
 int main(){
     using Button=ams::mitm::applet::CaptureButton<FS>;
     Button button{};
+    assert(button.retainLightService() && sys==1 && smOpens==1);
+    hidsysExit();
     data.total_entries=2;
     auto &bits=data.entries[1].state.buttons;
     auto& left=dev[0].map.hardware_button_capture;
@@ -140,6 +143,9 @@ int main(){
     builtin=22; // user already disabled it
     for(auto& device:dev)device.connected=false;
     assert(button.set(true,true) && files.empty());
+    const int before=smOpens;
+    assert(button.retainLightService() && sys==2 && smOpens==before);
+    hidsysExit();
     for(auto& device:dev)device.connected=true;
     assert(button.set(true,true) && left==22 && full==22);
     bootTest::check();

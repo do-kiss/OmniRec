@@ -8,6 +8,7 @@
 #include "video_capture.hpp"
 #include "control.h"
 #include "omni_ini.hpp"
+#include "feedback_events.hpp"
 #include "timestamps.hpp"
 #include "hooks.hpp"
 #include "menu.hpp"
@@ -510,6 +511,7 @@ bool logging=false;
 void loadSettings() {
     omnirec::ini::Config config{};
     if(!omnirec::ini::load<RecordingFile>(config)) LogLine("config.ini: failed to load or initialize settings");
+    ::omnirec::feedback::profile=config.controller;
     logging=config.logging;
     LogSession(logging);
     settings=config.recording.config;
@@ -532,6 +534,7 @@ void stop(const char *why) {
     // Publish the pending state before disabling recording. The indicator
     // can keep spinning during a slow SD flush without taking this mutex.
     finishStyle=(countAlpha.load()<<4)|(dotWanted?0u:0x80000000u);
+    ::omnirec::feedback::notify();
     finishScene=5;
     stopUntil=UINT64_MAX;
     active=false;
@@ -585,6 +588,7 @@ void stop(const char *why) {
                             names[i],m.received[i]/48,m.padding[i]/48,m.zeroFrames[i]/48,m.longestZero[i]/48);
         }
     }
+    ::omnirec::feedback::notify(ok && named && rec.saved && !why ? ::omnirec::feedback::Saved : ::omnirec::feedback::Failed);
     finishScene=omnirec::resultScene(ok,rec.saved,why!=nullptr);
     stopUntil=nowMs()+5400; // allows time for the OVL to yield and the helper to start
     rec.sink.status(!ok?"Save failed":why?why:!named?"Saved · Rename failed":rec.saved?"Saved":"No frames");
@@ -769,13 +773,15 @@ void poll(void *) {
             loadLaunchMask();
             std::scoped_lock lk(mutex);
             if(!background.load()) continue;
-            if(!enough()) { rec.sink.status("SD error or low space"); continue; }
+            if(!enough()) { ::omnirec::feedback::notify(::omnirec::feedback::Failed); rec.sink.status("SD error or low space"); continue; }
             auto suppressed=Session::Suppressed;
             session.compare_exchange_strong(suppressed,Session::Cold);
             stopUntil=0;
             menuSave=false;
             cancelledAt=0;
-            deadline.start(nowMs()+omnirec::countdown(settings.load())*1000);
+            const auto seconds=omnirec::countdown(settings.load());
+            deadline.start(nowMs()+seconds*1000);
+            ::omnirec::feedback::notify(seconds ? ::omnirec::feedback::Countdown : ::omnirec::feedback::Count);
             const bool sound=!(settings.load()&8);
             if(sound) ++audioSession;
             pending=true;
@@ -788,6 +794,9 @@ void poll(void *) {
             // overlay and the HUD present this same absolute deadline.
             std::scoped_lock lk(mutex);
             if(!pending || !countdownReady(nowMs())) continue;
+            // A Y preview requested during the countdown ends at the waiting
+            // transition. Start feedback belongs to the first accepted frame.
+            if(::omnirec::feedback::previewing) ::omnirec::feedback::notify();
             os::GenerateRandomBytes(rec.recordingId,sizeof rec.recordingId);
             rec.metrics={};
             rec.partIndex=0;
@@ -804,7 +813,7 @@ void poll(void *) {
             ViewerLockSize(true);
             firstFrameMs=0;
             elapsed=0;
-            rec.sink.status("Waiting for video");
+            rec.sink.status("Starting capture");
             g_viewer_key_request=true;
             spaceAt=now+3000;
             active=true;
@@ -868,6 +877,7 @@ bool NetSendBuffer(const void *data,size_t len,u64 capturedUs) {
     if(logging && rec.metrics.gapCount!=prevGaps)
         LogLine("record: video resumed frame=%" PRIu64 " gap_ms=%" PRIu64,rec.metrics.frames,(rec.metrics.lastFrameUs-priorFrame)/1000);
     if(rec.opened && !firstFrameMs.load()) {
+        ::omnirec::feedback::notify(::omnirec::feedback::Start);
         firstFrameMs=armTicksToNs(rec.sink.started)/1000000;
         dotWanted=!(current.load()&256);
     }
@@ -930,7 +940,7 @@ uint32_t setBackground(uint32_t enable) {
     }
     keyRequest=false;
     ams::drain::request(!enable);
-    if(!enable) cancelledAt=0;
+    if(!enable) { cancelledAt=0; feedback::notify(); }
     background=enable!=0;
     rec.sink.status(enable?"Ready":"Module off");
     return 0;
@@ -976,7 +986,10 @@ Info snapshot() {
     i.config=omnirec::effective(settings.load(),launchMask.load(),reservedKeys.load());
     i.height=rec.opened?rec.height:0;
     i.fps10=rec.opened&&!rec.waiting?g_live_fps_x10.load():0;
-    std::memcpy(i.status,rec.sink.message,sizeof i.status);
+    // Never replace countdown, live recording or the final save/error message.
+    const char *wait=i.active==1 && (!rec.opened || rec.waiting) ? CaptureWaitStatus() : nullptr;
+    if(wait) std::snprintf(i.status,sizeof i.status,"%s",wait);
+    else std::memcpy(i.status,rec.sink.message,sizeof i.status);
     return i;
 }
 uint32_t configure(uint64_t request) {
@@ -984,7 +997,25 @@ uint32_t configure(uint64_t request) {
     using namespace ams;
     std::scoped_lock lk(mutex);
     if(drain::committed) return 3;
+    if(request==feedback::EndPreview) { feedback::endPreview(nowMs()); return 0; }
+    if((request>>56)==(feedback::Preview>>56)) {
+        unsigned scene;
+        feedback::Effect effect{};
+        if(!feedback::decode(request,scene,effect,feedback::Preview)) return 2;
+        const auto seconds=scene==feedback::Countdown?countdown(ams::mitm::applet::settings.load()):0;
+        if(scene==feedback::Countdown && !seconds) feedback::endPreview(nowMs());
+        else feedback::preview(effect,seconds,nowMs());
+        return 0;
+    }
     if(active || pending || g_tx_net.load()) return 1;
+    if((request>>56)==(feedback::Command>>56)) {
+        unsigned scene;
+        feedback::Effect effect{};
+        if(!feedback::decode(request,scene,effect)) return 2;
+        if(!ini::setEffect<RecordingFile>(scene,effect)) return 3;
+        feedback::profile.scenes[scene]=effect;
+        return 0;
+    }
     if(request==ini::LogOn || request==ini::LogOff) {
         const bool on=request==ini::LogOn;
         if(on && background.load() && !LogEnable(true)) return 3;
@@ -1086,6 +1117,9 @@ uint32_t menuPacket() {
     const auto scene=packet&15;
     if(scene<5 || scene>8) {
         menuWatching=true;
+        // Scene 2 is menu-only. Keep bit 31 for recording the menu itself.
+        if(const auto ring=feedback::previewRing(now))
+            return 2u|(ring<<11)|(wantsMenuFrame()?0x80000000u:0u);
         // Bit 31 is available only in live/hidden/waiting menu packets.
         if((scene==0 || scene==1 || scene==4) && wantsMenuFrame()) return packet|0x80000000u;
         return packet;
@@ -1114,6 +1148,7 @@ static void countdownGesture(CountdownClock::Input source,Gesture event) {
     // Only a gesture that began on this countdown may cancel it.
     if(!deadline.held(source) || deadline.until(now)<=now) return;
     const auto left=deadline.until(now)-now;
+    feedback::notify(feedback::Cancel);
     cancelledAt=(now<<13)|(uint64_t(countdown(settings.load()))<<10)|((left+4)/5);
     deadline.start(0);
     pending=false;
@@ -1192,6 +1227,8 @@ uint32_t captureMapping(uint64_t pad,bool& cached) {
     if(!background.load()) return MappingInactive;
     return captureButton.mappingResult(HidsysUniquePadId{pad},&cached);
 }
+uint64_t feedbackDeadline(uint64_t now) { return deadline.until(now); }
+bool retainLightService() { return captureButton.retainLightService(); }
 bool captureHeld(bool shared,bool allowTap,bool& fast) {
     return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()));
 }

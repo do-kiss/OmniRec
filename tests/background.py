@@ -5,6 +5,13 @@ root=Path(__file__).resolve().parents[1]
 src=root/'sysmodules/sys-omnirec/source'
 overlay=root/'overlay/source'
 code=(src/'recording_output.cpp').read_text()
+core=(src/'main.cpp').read_text()
+logger=(src/'logger.hpp').read_text()
+vic=(src/'video_capture.cpp').read_text()
+reasons=logger[logger.index('enum ViewerReason'):logger.index('void SetViewerReason')]
+wait=core[core.index('const char *CaptureWaitStatus()'):core.index('    /* v0.7.24: "SFTG"')]
+driver=vic[vic.index('static const char *ReadyDriver()'):vic.index('    void RunVicBlit(')]
+
 switch=code[code.index('static bool backgroundBusy()'):code.index('uint32_t configure(')]
 switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
 service=(src/'service.hpp').read_text().split('class ViManagerRootMitm :')[1]
@@ -24,6 +31,7 @@ with tempfile.TemporaryDirectory() as td:
 #include "omni_version.h"
 #include "menu.hpp"
 #include "overlay_config.hpp"
+#include "feedback_events.hpp"
 using RecordingFile=omnirec::ini::OverlayFile;
 bool logging=false,writing=false;
 bool LogEnable(bool enabled){writing=enabled;return true;}
@@ -50,7 +58,7 @@ struct {
 } captureButton;
 #include <cstring>
 std::atomic<uint32_t> launchMask{},reservedKeys{};
-namespace ams::drain { std::atomic<unsigned> connections{}; bool committed=false,closed=false; void request(bool disable){closed=disable;} }
+namespace ams::drain { std::atomic<bool> ready{}; std::atomic<unsigned> connections{}; bool committed=false,closed=false; void request(bool disable){closed=disable;} }
 std::mutex mutex;
 std::atomic<bool> active{},pending{},g_tx_net{},keyRequest{true},background{true};
 std::atomic<uint64_t> cancelledAt{};
@@ -68,7 +76,22 @@ struct Recorder {
 unsigned duration(){return 1;}
 unsigned elapsed=0,available=0;
 std::atomic<unsigned> g_live_fps_x10{};
-'''+switch+'''
+using u32=uint32_t;
+namespace drain=ams::drain;
+std::atomic<u32> g_viewer_reason{};
+bool connected=false, factory=false, systemDriver=false;
+int sessions=0,probes=0;
+struct SmUse {
+    SmUse(){++sessions;}
+    ~SmUse(){--sessions;}
+    bool ok()const{return connected;}
+};
+bool DriverRegistered(const char* name){
+    assert(sessions==1);
+    ++probes;
+    return !strcmp(name,"nvdrv:t") ? factory : systemDriver;
+}
+'''+driver+reasons+wait+switch+'''
 constexpr u64 TeslaProgramId=0x420000000007E51Aull;
 namespace sm {
 struct MitmProcessInfo {
@@ -114,8 +137,54 @@ int main(){
     assert(flipBoot()==BootState::Error && background);
     fs::create_directories(fs::path(LAUNCH_DIR).parent_path());
     assert(bootState()==BootState::Off);
+    const feedback::Effect cue{feedback::Short,70,feedback::Twice,1,7,2,feedback::EachSecond};
+    assert(!configure(feedback::request(feedback::Countdown,cue,feedback::Preview)));
+    assert(feedback::previewing && ((feedback::event.load()>>29)&7)==countdown(settings.load()));
+    assert(!configure(feedback::EndPreview) && !feedback::previewing);
+    const feedback::Effect light{0,50,feedback::Breathe,1};
+    assert(!configure(feedback::request(feedback::Running,light)));
+    assert(feedback::profile.scenes[feedback::Running].pack()==light.pack());
+    assert(configure(feedback::request(feedback::Running,{1,30,0,1}))==2);
+    active=true;
+    feedback::notify(feedback::Start);
+    assert(!configure(feedback::request(feedback::Countdown,cue,feedback::Preview)));
+    assert(configure(feedback::request(feedback::Countdown,cue))==1);
+    assert(!configure(feedback::EndPreview));
+    assert((feedback::event.load()>>32)==light.pack());
+    feedback::notify();
+    active=false;
     assert(!configure(ini::LogOn) && logging && writing);
     assert(snapshot().enabled && !snapshot().active);
+    assert(!ReadyDriver() && !sessions && !probes);
+    connected=true;
+    assert(!ReadyDriver() && !sessions && probes==2);
+    systemDriver=true;
+    assert(!strcmp(ReadyDriver(),"nvdrv:s") && !sessions && probes==4);
+    factory=true;
+    assert(!strcmp(ReadyDriver(),"nvdrv:t") && !sessions && probes==5);
+    strcpy(rec.sink.message,"Recording");
+    active=true;
+    assert(!strcmp(snapshot().status,"Waiting for capture services"));
+    drain::ready=true;
+    g_viewer_reason=ViewerReason_Services;
+    assert(!strcmp(snapshot().status,"Waiting for graphics driver"));
+    g_viewer_reason=ViewerReason_Attach;
+    assert(!strcmp(snapshot().status,"Cannot attach to process"));
+    rec.opened=true;
+    assert(!strcmp(snapshot().status,"Recording"));
+    rec.waiting=true;
+    g_viewer_reason=ViewerReason_NoMemory;
+    assert(!strcmp(snapshot().status,"Waiting for applet memory"));
+    g_viewer_reason=ViewerReason_None;
+    assert(!strcmp(snapshot().status,"Waiting for keyframe"));
+    active=false;
+    pending=true;
+    strcpy(rec.sink.message,"Preparing");
+    assert(!strcmp(snapshot().status,"Preparing"));
+    pending=false;
+    strcpy(rec.sink.message,"Save failed");
+    assert(!strcmp(snapshot().status,"Save failed"));
+    rec.opened=rec.waiting=false;
     recordedLayers=0;
     assert(snapshot().enabled && !snapshot().videoFlags);
     recordedLayers=DefaultLayers;

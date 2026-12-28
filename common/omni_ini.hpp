@@ -1,6 +1,7 @@
 #pragma once
 #include "control.h"
 #include "features.hpp"
+#include "feedback.hpp"
 #include <string_view>
 namespace omnirec::ini {
 using View=std::string_view;
@@ -52,14 +53,55 @@ inline constexpr uint64_t LogOff=0xf100000000000000ULL,LogOn=LogOff+1;
 struct Config {
     Preferences recording{};
     bool showNames=false,logging=false;
+    feedback::Profile controller{};
 };
+inline constexpr const char *scenes[]={"start","recording","saved","cancelled","failed","countdown"};
+inline constexpr const char *motors[]={"off","short","long","double","triple"};
+inline constexpr const char *lights[]={"off","single","double","triple","breathe","heartbeat","rapid","solid","slow"};
+inline bool readEffect(View v,unsigned scene,feedback::Effect& e) {
+    feedback::Effect result{};
+    View part[6]{};
+    for(unsigned i=0;i<6;i++) {
+        auto end=v.find(',');
+        if(i==5 && end!=View::npos) return false;
+        part[i]=trim(v.substr(0,end));
+        if(end==View::npos) {
+            if(i!=3 && i!=5) return false;
+            if(i==5) {
+                const auto brightness=number(part[4]),speed=number(part[5]);
+                if(!brightness || brightness>15 || !speed || speed>feedback::speeds) return false;
+                result.brightness=brightness;
+                result.speed=speed-1;
+            }
+            break;
+        }
+        v.remove_prefix(end+1);
+    }
+    auto strength=number(part[1]),times=number(part[3]);
+    if(scene==feedback::Countdown) {
+        if(part[3]=="once") result.cadence=feedback::Once;
+        else if(part[3]=="each_second") result.cadence=feedback::EachSecond;
+        else return false;
+        times=1;
+    }
+    if(strength>100 || times>5) return false;
+    result.motor=choice(part[0],motors);
+    result.light=choice(part[2],lights);
+    result.strength=strength;
+    result.repeats=times;
+    if(!result.valid(scene)) return false;
+    e=result;
+    return true;
+}
 inline constexpr const char *layerKeys[]={"include_menu","include_overlays","include_badge","include_volume","include_quick_settings","include_power_menu"};
 static_assert(sizeof layerKeys/sizeof *layerKeys==LayerCount);
 inline bool decode(View text,Config& out) {
     bool showNames=false,logging=false;
+    feedback::Profile profile{};
     Preferences prefs{};
     auto& raw=prefs.config;
-    unsigned seen=0,basis=0,format=0;
+    uint64_t seen=0;
+    unsigned basis=0,format=0;
     auto read=[&](View section,View key,View v) {
         unsigned field=0;
         const auto n=number(v);
@@ -109,6 +151,10 @@ inline bool decode(View text,Config& out) {
             } else if(key=="capsule_transparency" && n<=100) {
                 field=11; raw=withTransparency(raw,n);
             }
+        } else if(section=="controller") {
+            const auto index=choice(key,scenes);
+            if(index>=feedback::Count || !readEffect(v,index,profile.scenes[index])) return false;
+            field=27+index;
         } else if(section=="diagnostics" && key=="logging" && flag<2) {
             field=20; logging=flag!=0;
         } else if(section=="history" && key=="second_line" && (v=="duration" || v=="filename")) {
@@ -126,14 +172,14 @@ inline bool decode(View text,Config& out) {
                 field=14; if(!flag) raw|=0x80000000u;
             }
         }
-        if(!field || (seen&(1u<<field))) return false;
-        seen|=1u<<field;
+        if(!field || (seen&(1ull<<field))) return false;
+        seen|=1ull<<field;
         return true;
     };
     if(!parse(text,read) || (seen&0xfffe)!=0xfffe) return false;
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
-    out={prefs,showNames,logging};
+    out={prefs,showNames,logging,profile};
     return true;
 }
 inline bool encode(const Config& config,char *buf,size_t capacity) {
@@ -154,7 +200,19 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
         config.showNames?"filename":"duration",flags[config.logging]);
-    return n>0 && size_t(n)<capacity;
+    if(n<=0 || size_t(n)>=capacity) return false;
+    for(unsigned i=0;i<feedback::Count;i++) {
+        const auto e=config.controller.scenes[i];
+        if(!e.valid(i)) return false;
+        const char count[]={char('0'+e.repeats),0};
+        const char *play=e.cadence==feedback::Once?"once":e.cadence==feedback::EachSecond?"each_second":count;
+        int wrote=std::snprintf(buf+n,capacity-n,"%s%s = %s,%u,%s,%s,%u,%u\n",
+            i?"":"\n[controller]\n; rumble, strength, light, repeats (countdown: once/each_second), brightness, speed (1-5)\n",scenes[i],
+            motors[e.motor],unsigned(e.strength),lights[e.light],play,unsigned(e.brightness),unsigned(e.speed+1));
+        if(wrote<=0 || size_t(wrote)>=capacity-n) return false;
+        n+=wrote;
+    }
+    return true;
 }
 inline constexpr const char *file=OMNI_CONFIG_DIR "/config.ini";
 inline constexpr const char *temp=OMNI_CONFIG_DIR "/config.ini.tmp";
@@ -172,7 +230,7 @@ template<class FS> bool readConfig(Config& out) {
     return n && decode({text,n},out);
 }
 template<class FS> bool save(const Config& config) {
-    char text[768];
+    char text[1024];
     if(!encode(config,text,sizeof text) || !recover<FS>()) return false;
     if(!FS::missing(temp) && !FS::remove(temp)) return false;
     if(!FS::write(temp,text)) return false;
@@ -193,6 +251,12 @@ template<class FS> bool load(Config& config) {
     if(!recover<FS>()) return false;
     if(!FS::missing(file)) return readConfig<FS>(config);
     config=Config{};
+    return save<FS>(config);
+}
+template<class FS> bool setEffect(unsigned scene,feedback::Effect e) {
+    Config config{};
+    if(!e.valid(scene) || !load<FS>(config)) return false;
+    config.controller.scenes[scene]=e;
     return save<FS>(config);
 }
 // The overlay issues settings IPC synchronously. Read the other sections from

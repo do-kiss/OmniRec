@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as d:
 #include <cassert>
 #include "menu.hpp"
 #include "countdown.hpp"
+#include "feedback_events.hpp"
 using u64=uint64_t;
 using u32=uint32_t;
 using u8=uint8_t;
@@ -39,6 +40,14 @@ int server;
 int main(){
     using namespace omnirec;
     assert(controllerState()==0);
+    const feedback::Effect cue{feedback::Short,75,feedback::Single,1,7,2,feedback::EachSecond};
+    feedback::preview(cue,3,clockMs);
+    const auto previewStart=menuPacket();
+    assert((previewStart&15)==2 && previewStart>>11==((3u<<16)|3000));
+    assert(!active && !pending && !deadline.until(clockMs) && !menuCommand && !hudPacket());
+    feedback::notify(feedback::Countdown);
+    assert(!(menuPacket()&15));
+    menuUntil=0; menuWatching=false;
     recordedLayers=0;
     active=true;
     assert(!wantsMenuFrame() && !(menuPacket()>>31) && !videoBadge());
@@ -50,6 +59,13 @@ int main(){
     recordedLayers=DefaultLayers;
     ui::menuHeartbeat(true);
     assert(ui::sendMenuPixels && !ui::saveStart && !hudPacket());
+    feedback::notify(feedback::Start);
+    feedback::preview(cue,5,clockMs);
+    ui::packetTick=0;
+    ui::menuHeartbeat();
+    assert(ui::sendMenuPixels && (ui::packet&15)==2 && (ui::packet>>11)==((5u<<16)|5000));
+    feedback::notify();
+    assert(!feedback::previewRing(clockMs));
     active=false;
     ui::packetTick=0; menuUntil=0; menuWatching=false;
     ui::menuHeartbeat(true);

@@ -141,8 +141,15 @@ namespace ams::mitm::applet {
         ViewerReason_TooBig      = 12,
         /* v0.7.20: a USB link at Full Speed, 12 Mbps (a Fire TV's OTG hub, #46) */
         ViewerReason_UsbSlow     = 13,
+        // Local recording states, outside the legacy USB status table.
+        ViewerReason_Services,
+        ViewerReason_Attach,
+        ViewerReason_EngineRetry,
+        ViewerReason_Web,
+        ViewerReason_HomeBuffer,
     };
     void SetViewerReason(ViewerReason r);
+    const char *CaptureWaitStatus();
     /* v0.7.11: USB follows the stream switch (VIC worker thread only) */
     void UsbFollowStreamSwitch();
     void NoteUsbLeftAlone();

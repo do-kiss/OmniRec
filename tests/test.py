@@ -2,6 +2,10 @@ import av, re, struct, subprocess, tempfile
 from sample_frames import scene
 
 with tempfile.TemporaryDirectory() as tmp:
+    subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","test_feedback.cpp","-o",tmp+"/feedback"],check=True)
+    subprocess.run([tmp+"/feedback"],check=True)
+    subprocess.run(["c++","-O2","-std=c++20","-I../common","test_feedback_hid.cpp","-o",tmp+"/feedback_hid"],check=True)
+    subprocess.run([tmp+"/feedback_hid"],check=True)
     subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_config.cpp","-o",tmp+"/config"],check=True)
     subprocess.run([tmp+"/config"],cwd=tmp,check=True)
     subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_locale.cpp","-o",tmp+"/locale"],check=True)

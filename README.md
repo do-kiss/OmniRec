@@ -48,9 +48,29 @@ Open **Recording settings → Visibility**. Each switch controls the saved video
 
 <p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="Five of the six visibility switches are on"></a></p>
 
-To change what you see while recording, go to **Recording settings → Indicators**. Set a countdown of one to five seconds or turn it off. Place the timer at the left, center or right of either the top or bottom edge, or hide it. The timer and countdown have separate transparency controls. Closing the menu during a countdown lets it continue on screen.
+## Visuals & haptics
 
-<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="Countdown, badge position and transparency controls"></a></p>
+Open **Recording settings → Visuals & haptics** to customize on-screen cues, controller rumble and the HOME button light.
+
+<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="Recording settings with Visuals &amp; haptics selected below Video format"></a></p>
+
+Under **On-screen cues**, set the countdown to 1–5 seconds or turn it off. Place the recording badge at the left, center or right of either the top or bottom edge, or hide it. The countdown and badge have separate transparency controls. If you close the menu during a countdown, it continues on screen.
+
+### Controller feedback
+
+Controller feedback is **off by default**. You can set a different rumble pattern and HOME light for the countdown, recording start, successful save, cancellation and failure. During recording, you can use a continuous light effect, such as **Breathe**, to check recording status without showing the badge.
+
+<p align="center"><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" width="720" alt="Six feedback settings with example patterns, including a breathing HOME light while recording"></a></p>
+
+### Try a countdown pattern
+
+1. With the countdown enabled, open **Controller feedback → Countdown**. Press **A** on **Trigger mode** to switch between **At start only** and **Every second**.
+2. Choose a rumble pattern, a light pattern or both. The example below pairs **Short** rumble at 60% strength with a **Heartbeat** light.
+3. Press **Y** anywhere on this page to preview the countdown ring and controller effects together without starting a recording. Press **Y** again to restart the preview.
+
+<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="Countdown set to Every second with Short rumble at 60%, Heartbeat light and Y Preview in the footer"></a></p>
+
+With **Every second**, a three-second countdown gives you a cue at **3, 2 and 1**. **On start** plays separately when OmniRec receives the first video frame.
 
 ## Picture, sound and filenames
 
@@ -82,7 +102,7 @@ Press **→** on the main screen to open **Recordings** and **←** to return. T
 | SD card path | Contents |
 | --- | --- |
 | `/OmniRec/` | MKV or MP4 recordings |
-| `/config/OmniRec/config.ini` | Recording, shortcut, indicator, naming and list preferences |
+| `/config/OmniRec/config.ini` | Recording, shortcut, visual, controller feedback, naming and list preferences |
 | `/config/OmniRec/lang/` | 14 languages, selected according to Ultrahand’s language |
 | `/config/OmniRec/log/` | Optional logs named by the local start time of each module session |
 

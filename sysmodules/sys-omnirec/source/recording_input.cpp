@@ -2,6 +2,8 @@
 #include "recording_input.hpp"
 #include "service_manager.hpp"
 #include "logger.hpp"
+#include "feedback_events.hpp"
+#include "feedback_hid.hpp"
 #include <cstdio>
 
 namespace ams::mitm::applet {
@@ -72,6 +74,32 @@ namespace ams::mitm::applet {
         alignas(os::ThreadStackAlignment) constinit u8 g_input_stack[8_KB];   /* v0.7.13: 16, 3 used */
         constinit os::ThreadType g_input_thread;
 
+        constinit os::EventType feedbackWake;
+        // Return an absolute wake time so input polling and HID calls do not
+        // add their own latency to the next digit or vibration edge.
+        u64 StepFeedback() {
+            using namespace ::omnirec::feedback;
+            static constinit Timeline<Controller> player{};
+            static bool ledService=false;
+            const auto command=event.load(std::memory_order_relaxed)?event.exchange(0):0;
+            if(!command && !player.pending()) return 0;
+            const auto now=armTicksToNs(armGetSystemTick())/1000000;
+            if(command) {
+                auto effect=Effect::unpack(uint32_t(command));
+                auto loop=Effect::unpack(command>>32);
+                if((effect.light || loop.light) && !ledService) {
+                    ledService=::omnirec::retainLightService();
+                    if(!ledService) effect.light=loop.light=0;
+                }
+                const unsigned seconds=(command>>29)&7;
+                const auto end=seconds?previewDeadline(): ::omnirec::feedbackDeadline(now);
+                player.begin(effect,loop,now,end,seconds!=0);
+            }
+            const auto wait=player.advance(now,player.digit? ::omnirec::feedbackDeadline(now):0);
+            if(ledService && !player.pending()) { hidsysExit(); ledService=false; }
+            return player.pending()?now+wait:0;
+        }
+
         void InputThread(void *) {
             bool ready = false;
             bool hid_failed = false;
@@ -92,6 +120,7 @@ namespace ams::mitm::applet {
                         ready = true;
                     }
                 }
+                const auto feedbackDue=ready?StepFeedback():0;
                 bool fastCapture=false;
                 if (ready) {
                     const auto shortcut=::omnirec::shortcutConfig();
@@ -121,8 +150,14 @@ namespace ams::mitm::applet {
                         LogLine("homebtn: HOME pressed");
                     }
                 }
-                os::SleepThread(TimeSpan::FromMilliSeconds(fastCapture ? 10 :
-                    (hold.down || ::omnirec::indicatorRunning()) ? 16 : 100));
+                const unsigned inputWait=fastCapture?10:(hold.down || ::omnirec::indicatorRunning())?16:100;
+                unsigned wait=inputWait;
+                if(feedbackDue) {
+                    const auto now=armTicksToNs(armGetSystemTick())/1000000;
+                    if(feedbackDue<=now) continue;
+                    if(feedbackDue-now<wait) wait=unsigned(feedbackDue-now);
+                }
+                os::TimedWaitEvent(&feedbackWake,TimeSpan::FromMilliSeconds(wait));
             }
         }
 
@@ -157,6 +192,8 @@ namespace ams::mitm::applet {
     void NotifyCaptureIssue(const char *text) { Notify(text); }
 
     void StartRecordingInput() {
+        os::InitializeEvent(&feedbackWake,false,os::EventClearMode_AutoClear);
+        ::omnirec::feedback::wake.store(+[]{ os::SignalEvent(&feedbackWake); });
         SFT_ABORT_UNLESS(os::CreateThread(std::addressof(g_input_thread), InputThread, nullptr,
                                         g_input_stack, sizeof(g_input_stack),
                                         ThreadBasePriority()));

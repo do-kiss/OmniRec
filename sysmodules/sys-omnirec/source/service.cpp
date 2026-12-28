@@ -345,12 +345,8 @@ namespace ams::mitm::applet {
             }
         }
 
-        /* Fire on elapsed time, not transaction count. "total > 300" landed at
-         * ~50 s, which is still the title screen - too early to be holding a
-         * controller in a race. g_probe_delay_s comes from "wait=N" in the arm
-         * file and defaults to 120 s. */
-        const u64 uptime_s = armTicksToNs(armGetSystemTick()) / UINT64_C(1000000000);
-        if (code == 7 && g_vic_armed && uptime_s >= g_probe_delay_s && g_game_surface.armed) {
+        // Only enqueue here. The VIC worker checks readiness off the Binder thread.
+        if (code == 7 && g_vic_armed && g_game_surface.armed && !g_blit_attempted.load(std::memory_order_relaxed)) {
             bool ex = false;
             if (g_blit_attempted.compare_exchange_strong(ex, true)) {
                 const auto *p  = static_cast<const u8 *>(parcel_in.GetPointer());

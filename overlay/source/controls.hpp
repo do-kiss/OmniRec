@@ -116,6 +116,6 @@ public:
         if(value.font==20 || value.text.empty()) return Item::drawValue(r,offset,clicked);
         const auto y=r->getVerticalCenterBaseline(getY(),m_listItemHeight,value.font);
         paintLine(r,value,getX()+getWidth()-19-value.width,y,
-            clicked?tsl::clickTextColor:tsl::onTextColor);
+            isLocked?tsl::unfocusedColor:clicked?tsl::clickTextColor:tsl::onTextColor);
     }
 };

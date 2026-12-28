@@ -94,10 +94,8 @@ namespace ams::mitm::applet {
      * thread. That rule has held since M8 froze the console. */
     /* "dump" in the arm file: write a whole frame to the SD card. It freezes
      * the game for the duration of the write - 0.3 s on an idle card, 2.5 s when
-     * the game is loading and competing for it - so it is off by default.
-     * "wait=N": seconds of uptime before the probe fires (default 120). */
+     * the game is loading and competing for it - so it is off by default. */
     extern bool g_dump_armed;
-    extern u32  g_probe_delay_s;
 
     /* M59 streaming prototype: "stream" arms it, sw=/sh= set the output size,
      * sframes= how many to send. Defaults are 480x270 because that is the only
@@ -235,7 +233,7 @@ namespace ams::mitm::applet {
      * is the overlay's switch: off, live mode ends any session, detaches from
      * the game and stops probing USB until it is turned on again. */
     enum LiveState : u32 {
-        LiveState_Starting   = 0,   /* module up; live mode not entered yet (wait=, first game) */
+        LiveState_Starting   = 0,   /* module up; waiting for capture services or a source */
         LiveState_Off        = 1,   /* turned off from the overlay */
         LiveState_WaitViewer = 2,
         LiveState_WaitGame   = 3,

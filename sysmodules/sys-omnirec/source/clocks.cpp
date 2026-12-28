@@ -160,12 +160,6 @@ namespace ams::mitm::applet {
         }
 
         void ClockThread(void *) {
-            /* The engine probes fire at system uptime >= wait. Survey ~10 s
-             * earlier, so "before" really is before anything raised a clock. */
-            const u64 target_s = (g_probe_delay_s > 20) ? g_probe_delay_s - 10 : g_probe_delay_s;
-            while (armTicksToNs(armGetSystemTick()) / UINT64_C(1000000000) < target_s) {
-                os::SleepThread(TimeSpan::FromMilliSeconds(500));
-            }
             LogMark("clk:1_survey");
             LogLine("---- M76 CLOCK SURVEY (no engine contact) ----");
             ClockSurvey("before");
@@ -358,7 +352,7 @@ namespace ams::mitm::applet {
         os::SetThreadNamePointer(std::addressof(g_clk_thread), "OmniRec.Clk");
         os::StartThread(std::addressof(g_clk_thread));
         NoteThread(std::addressof(g_clk_thread));
-        LogLine("clock survey armed: fires at uptime ~%u s, %s", g_probe_delay_s > 20 ? g_probe_delay_s - 10 : g_probe_delay_s,
+        LogLine("clock survey armed: %s",
                 keep_holding ? "then HOLDS the clocks for this run's engine probes" : "then releases");
     }
 

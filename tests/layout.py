@@ -94,6 +94,8 @@ for f in sorted((root/'lang').glob('*.json')):
         room=372-66+16-measure(value.encode(),20)
         assert measure(value.encode(),20)<=200, (code,key,value)
         test(room,23,d[key],18)
+    for key in ('Recording settings','Visuals and haptics'):
+        setting(key,'\uE14A')
     for label,choices in [('Record shortcut',['Capture button','Off']),('Recording settings',['After recording']),
                           ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
@@ -115,7 +117,7 @@ for f in sorted((root/'lang').glob('*.json')):
         test(331,23,d['Save replay with Capture'],20,d[mode])
     test(296,16,d['System action unavailable'],16)
     test(331,17,d['Wait for recording and saving to finish'],17)
-    for k in ('Recordings','Video details','File naming','Recording settings','Record shortcut'):
+    for k in ('Recordings','Video details','File naming','Recording settings','Visuals and haptics','Record shortcut'):
         test(181,26,d[k])
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
@@ -133,10 +135,51 @@ for f in sorted((root/'lang').glob('*.json')):
     for state in ('On','Off'): test(278,20,d['Runtime log'],20,d[state])
     test(280-measure(b'400 ms',16),16,d['Tap interval'])
     test(350,15,d['Longer intervals delay screenshots'])
-    for k in ('Countdown transparency','Badge transparency'):
-        test(280-measure(b'100%',16),16,d[k])
+    test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d['Preview'])
+    # Feedback items reserve the right value first (SettingItem), then fit
+    # the title (AutoRow). Require both to fit without shrinking or scrolling.
+    def feedback_row(key,value):
+        lw=measure(d[key].encode(),23)
+        rw=measure(value.encode(),20)
+        assert rw<=200 and lw+rw<=322,(code,key,d[key],value,lw,rw)
+        setting(key,value)
+    def feedback_bar(key,value):
+        room=280-measure(value.encode(),16)
+        assert measure(d[key].encode(),16)<=room,(code,d[key],value,room)
+        test(room,16,d[key],16)
+    for k in ('On-screen cues','Controller feedback','Countdown feedback','Rumble','HOME light'):
+        test(339,16,d[k],16)
+    for title in ('Countdown','Recording started','While recording','Save complete','Countdown cancelled','Recording failed'):
+        test(181,26,d[title],20)
+        for motor in ('','Short pulse','Long pulse','Double pulse','Triple pulse'):
+            if title=='While recording' and motor: continue
+            lamps=['','Breathing','Heartbeat']
+            if title=='While recording': lamps+=['Steady','Slow blink']
+            else: lamps+=['One flash','Two flashes','Three flashes']
+            if title=='Recording failed': lamps+=['Rapid flash']
+            for lamp in lamps:
+                value=' · '.join(d[k] for k in (motor,lamp) if k) or d['Off']
+                feedback_row(title,value)
+    for option in ('At start only','Every second'):
+        feedback_row('Trigger mode',d[option])
+    for label,options in (
+        ('Rumble pattern',('Off','Short pulse','Long pulse','Double pulse','Triple pulse')),
+        ('Light pattern',('Off','One flash','Two flashes','Three flashes','Breathing','Heartbeat','Rapid flash','Steady','Slow blink'))):
+        for option in options:
+            feedback_bar(label,d[option])
+    for n in range(1,6):
+        feedback_bar('LED repeats',f'{n}×')
+        feedback_bar('Countdown',d['{n} s'].replace('{n}',str(n)))
+    feedback_bar('Countdown',d['Off'])
+    for n in range(1,16):
+        feedback_bar('LED brightness',str(n))
+    for speed in ('Very slow','Slow','Standard','Fast','Very fast'):
+        feedback_bar('LED speed',d[speed])
+    for k in ('Countdown transparency','Badge transparency','Rumble strength'):
+        for n in range(1 if k=='Rumble strength' else 0,101):
+            feedback_bar(k,f'{n}%')
     for v in ('Off','Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'):
-        test(280-measure(d[v].encode(),16),16,d['Recording badge'])
+        feedback_bar('Recording badge',d[v])
     for k in ('Start','End','Length','Range'):
         for j in ('Standard','Compact','Full'):setting('File naming',d[k]+' · '+d[j])
     for k in ('Start time','End time'):test(331,19,d[k],19,'2026-12-19  23:59:59')

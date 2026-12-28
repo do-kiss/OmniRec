@@ -48,9 +48,29 @@
 
 <p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="六项可见性开关，默认开启五项"></a></p>
 
-要调整自己看到的提示，打开「录制设置 → 录制状态提示」。倒计时可设为 1–5 秒或关闭。胶囊可放在顶部或底部的左、中、右六个位置，也可关闭。两者的透明度单独设置。倒计时期间收起菜单，屏幕上的悬浮提示会接着倒数。
+## 视觉与体感
 
-<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="倒计时、胶囊位置及两项透明度设置"></a></p>
+打开「录制设置 → 视觉与体感」，可以调整屏幕提示、手柄震动和 HOME 键灯光。
+
+<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="录制设置中选中「视频格式」下方的「视觉与体感」"></a></p>
+
+在「屏幕提示」中，倒计时可设为 1–5 秒或关闭。录制胶囊可放在顶部或底部的左、中、右六个位置，也可关闭。倒计时和胶囊的透明度可分别调整。倒计时期间收起菜单，屏幕上的悬浮提示会接着倒数。
+
+### 手柄反馈
+
+手柄反馈**默认全部关闭**。可以为录制倒计时、录制开始、保存成功、取消录制和录制失败分别设置震动与灯效。「录制中」支持持续灯效，例如把 HOME 键设为「呼吸」，关闭胶囊后也能通过灯光确认录制状态。
+
+<p align="center"><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" width="720" alt="六种手柄反馈场景的配置示例，录制中使用呼吸灯效"></a></p>
+
+### 试试倒计时反馈
+
+1. 开启倒计时后，进入「手柄反馈 → 录制倒计时」。选中「触发方式」，按 **A** 在「仅开始时」和「每秒」之间切换。
+2. 震动和灯效可以单独使用，也可以组合。下图示例使用 60% 强度的「短震」搭配「心跳」灯效。
+3. 在这个页面的任意位置按 **Y**，即可同时预览倒计时圆环、震动和灯效，不会开始录制。再次按 **Y** 可从头预览。
+
+<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="倒计时设置为每秒触发，短震强度为 60%，灯效为心跳，底栏显示 Y 预览"></a></p>
+
+选择「每秒」后，3 秒倒计时会在 **3、2、1** 各提示一次。收到第一帧画面时，再触发单独设置的「录制开始」反馈。
 
 ## 画质、格式与文件名
 
@@ -82,7 +102,7 @@
 | SD 卡路径 | 内容 |
 | --- | --- |
 | `/OmniRec/` | MKV 或 MP4 录像 |
-| `/config/OmniRec/config.ini` | 录制、快捷键、提示、命名与列表偏好 |
+| `/config/OmniRec/config.ini` | 录制、快捷键、视觉与体感、命名与列表偏好 |
 | `/config/OmniRec/lang/` | 14 种语言，跟随 Ultrahand |
 | `/config/OmniRec/log/` | 可选运行日志，每次启动模块按本地时间单独命名 |
 

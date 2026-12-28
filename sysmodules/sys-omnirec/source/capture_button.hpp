@@ -248,6 +248,14 @@ public:
         if(auto* entry=cache.findPad(id.id)) entry->verdict=result;
         return result;
     }
+    // Hold the same lock as open/close until libnx has retained the service.
+    // With Capture mapped this is a reference increment, no new sm: session.
+    bool retainLightService() {
+        std::scoped_lock lk(inputLock);
+        if(sys) return !R_FAILED(hidsysInitialize());
+        SmUse sm;
+        return sm.ok() && !R_FAILED(hidsysInitialize());
+    }
     // Called with the recorder mutex. No controller IPC on the normal path.
     bool active() const {return requested;}
     bool needsPoll() const {return requested || pending();}
