@@ -10,11 +10,13 @@ namespace ams::mitm::applet {
 template<class FS>
 class CaptureButton : private MappingOwnership {
     bool loaded=false,sys=false,attached=false,requested=false;
+    // A refresh can be armed before the first controller appears.
+    bool mapped=false,liteError=false;
     std::atomic<unsigned> failures{0};
     std::atomic<bool> pulseFailed{false};
     bool armed=false,candidate=false;
     u64 pressedAt=0;
-    s32 pressCount=0;
+    u64 tapSource=0;
     static constexpr u64 ReplayMs=1000;
     unsigned intervalMs=0;
     unsigned taps=0,mode=1;
@@ -50,7 +52,6 @@ class CaptureButton : private MappingOwnership {
             return;
         }
         releaseAt=now+(replay?ReplayMs:60);
-        LogLine("capture: system %s requested, taps=%u",replay?"replay":"screenshot",replay?mode+1:1);
     }
     // Only set() changes mapping ownership and opens/closes HID sessions.
     // Input pulses use hid:dbg. A concurrent HOME query uses hid:sys and
@@ -106,11 +107,21 @@ class CaptureButton : private MappingOwnership {
         return true;
     }
     template<class Config,class Get,class Set>
-    bool change(HidsysUniquePadId id,u64 key,bool disable,Get get,Set set) {
+    bool change(HidsysUniquePadId id,u64 key,bool disable,Get get,Set set,bool *liteAccepted=nullptr) {
         int slot=find(key);
         if(!disable && slot<0) return true;
         Config current{};
         auto rc=get(id,&current);
+        // An unavailable Lite interface must not block a paired Joy-Con/Pro.
+        // Leave pre-existing custom Capture assignments untouched.
+        if(liteAccepted && disable && slot<0 &&
+           (R_FAILED(rc) || current.hardware_button_capture!=HidcfgDigitalButtonAssignment_CaptureButton)) {
+            if(R_FAILED(rc) && !liteError) LogLine("capture: Lite mapping read failed rc=0x%x",rc);
+            liteError=R_FAILED(rc);
+            *liteAccepted=false;
+            return true;
+        }
+        if(liteAccepted) liteError=false;
         if(R_FAILED(rc)) { LogLine("capture: read mapping rc=0x%x",rc); return false; }
         const u32 before=current.hardware_button_capture;
         if(before>Disabled) return false;
@@ -121,20 +132,29 @@ class CaptureButton : private MappingOwnership {
                 if(before!=saved[slot].original) return false;
             } else {
                 slot=find(0);
-                if(!remember(slot,key,before)) return false;
+                if(!remember(slot,key,before)) {
+                    LogLine("capture: recovery write failed slot=%d",slot);
+                    return false;
+                }
             }
         } else if(before!=Disabled) return forget(slot);
         Config latest{};
-        if(R_FAILED(get(id,&latest)) || latest.hardware_button_capture!=before) return false;
+        const auto recheck=get(id,&latest);
+        if(R_FAILED(recheck) || latest.hardware_button_capture!=before) {
+            LogLine("capture: recheck rc=0x%x before=%u now=%u",recheck,before,latest.hardware_button_capture);
+            return false;
+        }
         latest.hardware_button_capture=disable?Disabled:saved[slot].original;
         rc=set(id,&latest);
         Config verify{};
         const auto readback=get(id,&verify);
-        LogLine("capture: %s type=%u old=%u target=%u read=%u set_rc=0x%x read_rc=0x%x",
-            disable?"disable":"restore",unsigned(key>>56)-1,before,latest.hardware_button_capture,
-            verify.hardware_button_capture,rc,readback);
         if(R_FAILED(rc) || R_FAILED(readback) ||
-           verify.hardware_button_capture!=latest.hardware_button_capture) return false;
+           verify.hardware_button_capture!=latest.hardware_button_capture) {
+            LogLine("capture: %s failed type=%u target=%u read=%u set_rc=0x%x read_rc=0x%x",
+                disable?"disable":"restore",unsigned(key>>56)-1,latest.hardware_button_capture,
+                verify.hardware_button_capture,rc,readback);
+            return false;
+        }
         return disable || forget(slot);
     }
     bool sync(bool disable,bool requirePad) {
@@ -148,9 +168,14 @@ class CaptureButton : private MappingOwnership {
         for(int i=0;i<n;i++) {
             const auto id=ids[i];
             HidsysUniquePadType type{};
-            if(R_FAILED(hidsysGetUniquePadType(id,&type))) {ok=false;continue;}
-            if(type!=HidsysUniquePadType_Embedded && type!=HidsysUniquePadType_LeftController &&
-               type!=HidsysUniquePadType_FullKeyController) continue;
+            const auto typeRc=hidsysGetUniquePadType(id,&type);
+            if(R_FAILED(typeRc)) {
+                LogLine("capture: type pad=%llx rc=0x%x",(unsigned long long)id.id,typeRc);
+                ok=false;
+                continue;
+            }
+            if(!eligible(id,type)) continue;
+            const bool lite=type==HidsysUniquePadType_DebugPadController;
             u64 key=0;
             if(!identity(id,type,key)) {
                 LogLine("capture: no stable controller identity type=%u",unsigned(type));
@@ -160,17 +185,21 @@ class CaptureButton : private MappingOwnership {
                 bool supported=false;
                 const auto support=hidsysIsCustomButtonConfigSupported(id,&supported);
                 if(R_FAILED(support) || !supported) {
-                    LogLine("capture: unsupported type=%u rc=0x%x",unsigned(type),support);
-                    ok=false; continue;
+                    if(!lite || !liteError) LogLine("capture: unsupported type=%u rc=0x%x",unsigned(type),support);
+                    if(lite) liteError=true;
+                    else ok=false;
+                    continue;
                 }
             }
-            found=true;
+            bool accepted=true;
             if(type==HidsysUniquePadType_LeftController)
                 ok&=change<HidcfgButtonConfigLeft>(id,key,disable,hidsysGetHidButtonConfigLeft,hidsysSetHidButtonConfigLeft);
             else if(type==HidsysUniquePadType_FullKeyController)
                 ok&=change<HidcfgButtonConfigFull>(id,key,disable,hidsysGetHidButtonConfigFull,hidsysSetHidButtonConfigFull);
             else
-                ok&=change<HidcfgButtonConfigEmbedded>(id,key,disable,hidsysGetHidButtonConfigEmbedded,hidsysSetHidButtonConfigEmbedded);
+                ok&=change<HidcfgButtonConfigEmbedded>(id,key,disable,hidsysGetHidButtonConfigEmbedded,
+                                                      hidsysSetHidButtonConfigEmbedded,lite?&accepted:nullptr);
+            found|=accepted;
         }
         if(requirePad && !found) LogLine("capture: no mappable controller, total=%d",n);
         if(!ok || (requirePad && !found)) return false;
@@ -179,6 +208,8 @@ class CaptureButton : private MappingOwnership {
             for(int i=0;i<n;++i)
                 next.entries[next.count++]={ids[i].id,inspect(ids[i])};
             publish(next);
+            if(mapped!=found) resetTaps();
+            mapped=found;
         }
         return true;
     }
@@ -218,7 +249,7 @@ class CaptureButton : private MappingOwnership {
         }
         if(sys) {hidsysExit();sys=false;}
     }
-    bool dump(bool& pressed) {
+    bool dump(bool& pressed,unsigned *hint=nullptr,u64 *source=nullptr) {
         const auto rc=hiddbgDumpHdlsStates(session,&pads);
         if(R_FAILED(rc) || pads.total_entries<0 || pads.total_entries>16) {
             if(!failures) LogLine("capture: HDLS read rc=0x%x",rc);
@@ -226,7 +257,13 @@ class CaptureButton : private MappingOwnership {
         }
         pressed=false;
         for(int i=0;i<pads.total_entries;i++)
-            pressed|=(pads.entries[i].state.buttons&HiddbgNpadButton_Capture)!=0;
+            if(pads.entries[i].state.buttons&HiddbgNpadButton_Capture) {
+                pressed=true;
+                if(source) *source=pads.entries[i].handle.handle;
+                const auto &d=pads.entries[i].device;
+                if(hint) *hint=unsigned(d.deviceType)|(unsigned(d.npadInterfaceType)<<8);
+                break;
+            }
         return true;
     }
 public:
@@ -257,7 +294,8 @@ public:
         return sm.ok() && !R_FAILED(hidsysInitialize());
     }
     // Called with the recorder mutex. No controller IPC on the normal path.
-    bool active() const {return requested;}
+    bool wantsMapping() const {return requested;}
+    bool active() const {return requested && mapped;}
     bool needsPoll() const {return requested || pending();}
     bool set(bool disable,bool refresh=false) {
         std::scoped_lock lk(inputLock);
@@ -278,28 +316,38 @@ public:
         resetTaps();
         const bool restored=!pending() || (open(false) && sync(false,false));
         if(!restored) LogLine("capture: restore pending, will retry");
-        requested=false;
+        requested=mapped=liteError=false;
         close();
         return !disable && restored;
     }
-    bool read(bool shared,bool allowTap,u64 now,bool& fast,unsigned replay,unsigned gap) {
+    bool read(bool shared,bool allowTap,u64 now,bool& fast,unsigned replay,unsigned gap,unsigned *hint=nullptr) {
         std::scoped_lock lk(inputLock);
         fast=requested;
         if(!requested) return shared;
         if(mode!=replay || intervalMs!=gap) {resetTaps();mode=replay;intervalMs=gap;}
         if(releaseAt && now>=releaseAt) releasePulse();
         bool pressed=false;
-        if(!dump(pressed)) {
+        u64 source=0;
+        if(!dump(pressed,hint,&source)) {
             resetTaps();
             if(failures<3) ++failures;
             return false;
         }
         if(failures<3) failures=0;
-        if(!allowTap || shared || !pads.total_entries || failures || pulseFailed || releaseAt) {
+        if(!mapped || !allowTap || shared || !pads.total_entries || failures || pulseFailed || releaseAt) {
             resetTaps();
             return pressed;
         }
-        if((candidate || taps) && pads.total_entries!=pressCount) resetTaps();
+        // A tap sequence belongs to one HDLS handle. An unrelated controller
+        // joining or leaving must not cancel it or contribute the next tap.
+        if(candidate || taps) {
+            bool present=pressed && source==tapSource;
+            if(!pressed) {
+                for(int i=0;i<pads.total_entries;i++)
+                    if(pads.entries[i].handle.handle==tapSource) { present=true; break; }
+            }
+            if(!present) resetTaps();
+        }
         // A new down edge within the window reserves the next tap immediately.
         // Never fire the single while that button is still held.
         if(taps && !candidate && now-lastUp>intervalMs) {
@@ -312,7 +360,7 @@ public:
                 armed=false;
                 candidate=true;
                 pressedAt=now;
-                pressCount=pads.total_entries;
+                tapSource=source;
             }
         } else {
             armed=true;

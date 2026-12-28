@@ -7,6 +7,11 @@ namespace omnirec::feedback {
 // own preview. The input thread always takes the latest complete command.
 inline constinit Profile profile{};
 inline constinit std::atomic<uint64_t> event{};
+inline constinit std::atomic<bool> lightBusy{};
+// Called with the recorder mutex held, so no producer can enqueue a cue
+// until the probe returns. The consumer marks busy before taking the event.
+inline bool canProbeLight() { return !event.load() && !lightBusy.load(); }
+inline constinit std::atomic<unsigned> owner{},previewResult{};
 inline constinit std::atomic<void(*)()> wake{};
 inline constinit bool previewing=false,recording=false;
 // Countdown previews share an absolute deadline with the menu. No HUD or
@@ -22,8 +27,10 @@ inline uint32_t previewRing(uint64_t now) {
     return (total<<16)|uint32_t(left>total*1000?total*1000:left);
 }
 inline Effect runningLight() { return recording?profile.scenes[Running]:Effect{}; }
-inline void submit(Effect effect,Effect loop={},unsigned seconds=0) {
-    event.store((uint64_t(loop.pack())<<32)|(seconds<<29)|effect.pack(),std::memory_order_release);
+inline void submit(Effect effect,Effect loop={},unsigned seconds=0,unsigned source=0) {
+    // Each packed effect occupies 28 bits. Keep routing in the same snapshot.
+    if(!previewing) source=owner.load();
+    event.store((uint64_t(source)<<60)|(uint64_t(previewing)<<28)|(uint64_t(loop.pack())<<32)|(seconds<<29)|effect.pack(),std::memory_order_release);
     if(auto signal=wake.load()) signal();
 }
 inline void notify(unsigned scene=Count) {
@@ -38,10 +45,11 @@ inline void endPreview(uint64_t now) {
     const auto until=previewClock.exchange(0)>>3;
     if(now<until) submit({},runningLight());
 }
-inline void preview(Effect e,unsigned seconds,uint64_t now) {
+inline void preview(Effect e,unsigned seconds,uint64_t now,unsigned source=0) {
+    previewResult.store(0);
     const auto until=now+(seconds?seconds*1000:duration(e));
     previewClock.store((until<<3)|seconds);
     previewing=true;
-    submit(e,runningLight(),seconds);
+    submit(e,runningLight(),seconds,source);
 }
 }

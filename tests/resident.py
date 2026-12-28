@@ -45,7 +45,7 @@ bool ConnectMappingService(){
     if(!mappingAvailable) return false;
     assert(!mappingReady.exchange(true));return true;
 }
-void ReportMappingProbe(int*){}
+void ReportMappingFailure(int*){}
 void finishBootMapping(){}
 bool MappingSessionActive(){return home;}
 void showHud(){assert(false);}

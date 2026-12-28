@@ -5,13 +5,14 @@ source=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source/captur
 body=source.read_text()
 early=(source.parents[3]/'sysmodules/omnirec-launch/source/early.cpp').read_text()
 boot=early[early.index('constinit MappingOwnership bootOwner'):early.index('void serve(void *)')]
-boot+=early[early.index('extern "C" void PrepareBootMapping'):early.index('extern "C" void MappingCounts')]
+boot+=early[early.index('extern "C" void PrepareBootMapping'):early.index('extern "C" void ReportMappingFailure')]
 with tempfile.TemporaryDirectory() as d:
     (Path(d)/'boot_actual.hpp').write_text(boot)
     (Path(d)/'boot_mapping.inc').write_text(Path(__file__).with_name('boot_mapping.inc').read_text())
     cpp=Path(d)/'capture.cpp'
     cpp.write_text('''
 #include "mapping_result.h"
+#include <cassert>
 #include <mutex>
 #include <atomic>
 #include <functional>
@@ -25,6 +26,8 @@ with tempfile.TemporaryDirectory() as d:
 #include "omni_ini.hpp"
 using u32=unsigned;using s32=int;
 using HidsysUniquePadType=unsigned;
+using HidNpadInterfaceType=unsigned;
+constexpr unsigned HidsysUniquePadType_DebugPadController=4,HidNpadIdType_Handheld=32,HidNpadInterfaceType_Unknown4=4;
 struct HidsysUniquePadId{uint64_t id;};
 struct BtdrvAddress{unsigned char address[6];};
 constexpr unsigned HidcfgDigitalButtonAssignment_Invalid=22,HidcfgDigitalButtonAssignment_CaptureButton=21,
@@ -56,9 +59,21 @@ int hidsysGetUniquePadIds(HidsysUniquePadId* ids,int,int *n){
     if(duringScan) duringScan();
     *n=0;for(int i=0;i<4;i++)if(dev[i].connected)ids[(*n)++]={uint64_t(i)};return 0;
 }
+int probeCount=0;
+bool handheldOnly=false;
+unsigned handheldBus=4;
+bool handheldRoute=true,embeddedError=false,embeddedSupported=true;
+int embeddedWrites=0;
+int hidsysGetUniquePadInterface(HidsysUniquePadId,unsigned *bus){*bus=handheldBus;return 0;}
+int hidsysGetUniquePadsFromNpad(unsigned id,HidsysUniquePadId *ids,int cap,int *n){
+    assert(id==32 && cap==2); ++probeCount;
+    *n=handheldRoute && (dev[3].connected || handheldOnly)?1:0;
+    if(*n)ids[0]={3};
+    return 0;
+}
 int hidsysGetUniquePadType(HidsysUniquePadId id,unsigned *type){*type=dev[id.id].type;return 0;}
 int hidsysGetUniquePadBluetoothAddress(HidsysUniquePadId id,BtdrvAddress* a){a->address[0]=id.id+1;return 0;}
-int hidsysIsCustomButtonConfigSupported(HidsysUniquePadId,bool* out){*out=true;return 0;}
+int hidsysIsCustomButtonConfigSupported(HidsysUniquePadId id,bool* out){*out=id.id!=3 || embeddedSupported;return 0;}
 int get(HidsysUniquePadId id,Config* c){*c=dev[id.id].map;return 0;}
 int set(HidsysUniquePadId id,Config* c){
     if(failPad==id.id)return 1;
@@ -75,9 +90,16 @@ auto hidsysIsDefaultButtonConfigEmbedded=isDefault,hidsysIsDefaultButtonConfigLe
 using HidcfgButtonConfigEmbedded=Config;
 using HidcfgButtonConfigLeft=Config;
 using HidcfgButtonConfigFull=Config;
-auto hidsysGetHidButtonConfigEmbedded=get,hidsysGetHidButtonConfigLeft=get,hidsysGetHidButtonConfigFull=get;
-auto hidsysSetHidButtonConfigEmbedded=set,hidsysSetHidButtonConfigLeft=set,hidsysSetHidButtonConfigFull=set;
-#include <cassert>
+int hidsysGetHidButtonConfigEmbedded(HidsysUniquePadId id,Config* c){
+    assert(id.id==3);
+    return embeddedError?1:get(id,c);
+}
+int hidsysSetHidButtonConfigEmbedded(HidsysUniquePadId id,Config* c){
+    assert(id.id==3);++embeddedWrites;
+    return set(id,c);
+}
+auto hidsysGetHidButtonConfigLeft=get,hidsysGetHidButtonConfigFull=get;
+auto hidsysSetHidButtonConfigLeft=set,hidsysSetHidButtonConfigFull=set;
 #include <cstdint>
 using u64=uint64_t;
 using u8=uint8_t;
@@ -89,7 +111,7 @@ constexpr auto HiddbgNpadButton_Capture=1<<19,HidNpadButton_L=1<<6;
 struct HiddbgHdlsSessionId {};
 struct HiddbgHdlsStateList {
     int total_entries;
-    struct {struct {u64 buttons;} state;} entries[16];
+    struct {struct {u64 handle;} handle;struct {u64 buttons;} state;struct {unsigned deviceType,npadInterfaceType;} device;} entries[16];
 } data;
 int users=0,buffers=0,error=0;
 
@@ -135,6 +157,9 @@ int main(){
     assert(button.retainLightService() && sys==1 && smOpens==1);
     hidsysExit();
     data.total_entries=2;
+    data.entries[0].handle.handle=100;
+    data.entries[1].handle.handle=101;
+    data.entries[2].handle.handle=102;
     auto &bits=data.entries[1].state.buttons;
     auto& left=dev[0].map.hardware_button_capture;
     left=6; // previously mapped to L
@@ -143,6 +168,7 @@ int main(){
     builtin=22; // user already disabled it
     for(auto& device:dev)device.connected=false;
     assert(button.set(true,true) && files.empty());
+    assert(button.wantsMapping() && !button.active() && button.needsPoll());
     const int before=smOpens;
     assert(button.retainLightService() && sys==2 && smOpens==before);
     hidsysExit();
@@ -307,9 +333,120 @@ int main(){
         assert(pulses==++before && down);tick(60);assert(!down);
     }
     assert(timed.set(false));
+    assert(!probeCount);
+    for(auto& pad:dev)pad.connected=false;
+    dev[3].connected=true;
+    dev[3].type=5; // Unclassified handheld. Inspect without modifying it.
+    Button lite{};
+    const auto beforeLite=pulses;
+    assert(lite.set(true,true) && !lite.active() && lite.wantsMapping());
+    assert(builtin==21 && files.empty() && probeCount==0);
+    assert(lite.set(true,true) && probeCount==0);
+    auto input=[&](int t,bool held,bool shared=false){
+        bits=held?HiddbgNpadButton_Capture:0;
+        lite.read(shared,true,t,fast,1,180);
+    };
+    input(0,false);input(10,true);input(90,false);input(150,true);input(240,false);
+    assert(!down && pulses==beforeLite);
+    dev[3].type=0;
+    assert(lite.set(true,true) && lite.active() && builtin==22 && probeCount==0);
+    assert(lite.mappingResult({3})==MappingCaptureOnly);
+    input(300,false);input(320,true);input(390,false);input(480,true);input(540,false);
+    assert(down && pulses==beforeLite+1);
+    input(1540,false);
+    assert(!down && lite.set(false) && builtin==21 && files.empty());
+    dev[3].type=4;
+    const int originalWrites=embeddedWrites;
+    handheldBus=1;
+    assert(lite.set(true,true) && !lite.active() && files.empty());
+    handheldBus=4;
+    handheldRoute=false;
+    assert(lite.set(true,true) && !lite.active() && files.empty());
+    handheldRoute=true;
+    embeddedSupported=false;
+    assert(lite.set(true,true) && !lite.active() && files.empty());
+    embeddedSupported=true;
+    embeddedError=true;
+    assert(lite.set(true,true) && !lite.active() && files.empty());
+    dev[2].connected=true;
+    assert(lite.set(true,true) && lite.active() && full==22 && builtin==21);
+    assert(lite.set(false) && full==21 && files.empty());
+    dev[2].connected=false;
+    embeddedError=false;
+    builtin=6;
+    assert(lite.set(true,true) && !lite.active() && builtin==6 && files.empty());
+    assert(lite.set(false) && embeddedWrites==originalWrites);
+    builtin=21;
+    ignored=3;
+    assert(!lite.set(true,true) && builtin==21 && files.empty());
+    ignored=-1;
+    assert(lite.set(true,true) && lite.active() && builtin==22 && files.size()==1);
+    assert(lite.mappingResult({3})==MappingCaptureOnly);
+    bootTest::checkLite();
+    duringScan=[&]{
+        std::thread home([&]{
+            bool hit=false;
+            assert(lite.mappingResult({3},&hit)==MappingCaptureOnly && hit);
+        });
+        home.join();
+    };
+    assert(lite.set(true,true));
+    duringScan={};
+    const int startPulses=pulses;
+    input(2000,false);input(2020,true);input(2100,false);input(2190,true);input(2270,false);
+    assert(down && pulses==startPulses+1);
+    input(3270,false);
+    input(3300,true);input(4900,true);input(5000,false);
+    assert(!down && pulses==startPulses+1);
+    // Replay the four Lite press/release pairs at their logged timestamps.
+    const int edges[][4]={{32811,32939,33006,33125},{34827,34977,35035,35185},
+                          {43265,43419,43489,43658},{52837,52981,53018,53164}};
+    for(auto& pair:edges) {
+        int old=pulses;
+        input(pair[0]-10,false);
+        input(pair[0],true);input(pair[1],false);
+        input(pair[2],true);input(pair[3],false);
+        assert(down && pulses==old+1);
+        input(pair[3]+999,false);assert(down);
+        input(pair[3]+1000,false);assert(!down);
+    }
+    // Unrelated hotplug between taps is harmless, but two pads cannot
+    // combine presses and removal of the source must not emit a screenshot.
+    int old=pulses;
+    input(55000,false);input(55010,true);input(55080,false);
+    data.total_entries=3;
+    input(55100,false);input(55140,true);input(55200,false);
+    assert(down && pulses==old+1);
+    input(56200,false);assert(!down);
+    input(56300,false);input(56310,true);input(56380,false);
+    data.entries[1].handle.handle=103;
+    input(56440,true);input(56500,false);input(56800,false);
+    assert(!down && pulses==old+1);
+    input(56900,true);input(56960,false);
+    data.total_entries=1;
+    input(57200,false);assert(!down && pulses==old+1);
+    data.total_entries=2;
+    data.entries[1].handle.handle=101;
+    dev[3].connected=false;
+    assert(lite.set(false) && files.size()==1);
+    dev[3].connected=true;
+    Button afterRestart{};
+    assert(afterRestart.set(false) && builtin==21 && files.empty());
+    assert(lite.set(false) && builtin==21);
+    // A handheld-only ID absent from the global list must not be written.
+    dev[3].connected=false;
+    handheldOnly=true;
+    assert(lite.set(true,true) && !lite.active() && builtin==21 && files.empty());
+    assert(lite.set(false));
+    handheldOnly=false;
+    dev[0].connected=dev[1].connected=true;
+    dev[0].map=Config{}; // Restore the default Joy-Con layout after the user-edit test.
+    assert(lite.set(true) && lite.active() && left==22);
+    assert(lite.mappingResult({0})==MappingCaptureOnly);
+    assert(lite.set(false) && left==21);
     assert(!users && !buffers && !sys && files.empty());
 }
 ''')
     subprocess.run(['c++','-std=c++20','-I',Path(__file__).resolve().parents[1]/'common','-I',source.parent,cpp,'-o',Path(d)/'test'],check=True)
     subprocess.run([Path(d)/'test'],check=True)
-print('Capture: refresh contention, cache invalidation, cold boot ownership and handoff, concurrent HOME replay query, single, double, triple, 100/150/180/400 ms boundaries, disabled replay, long holds, release retry, mapping, raw input, hotplug, user edits, write/readback failures, rollback and restart recovery OK')
+print('Capture: Lite mapping, four double taps, source hotplug, refresh contention, cache invalidation, cold boot ownership and handoff, concurrent HOME replay query, single, double, triple, 100/150/180/400 ms boundaries, disabled replay, long holds, release retry, mapping, raw input, hotplug, user edits, write/readback failures, rollback and restart recovery OK')

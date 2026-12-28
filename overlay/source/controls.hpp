@@ -5,7 +5,8 @@ static int shake(u64 elapsed) {
     return elapsed<360?int(7.f*(1-elapsed/360.f)*std::sin(elapsed*.07f)):0;
 }
 static void paintLine(Renderer* r,const layout::Line& f,int x,int y,tsl::Color color,
-                      u64 since=0,int top=97,int bottom=647,bool scroll=true) {
+                      u64 since=0,int top=97,int bottom=647,bool scroll=true,
+                      const std::vector<std::string>* dimmed=nullptr) {
     if(f.width<=0) return;
     if(f.overflow) {
         top=std::max(top,y-f.font-6);
@@ -14,7 +15,8 @@ static void paintLine(Renderer* r,const layout::Line& f,int x,int y,tsl::Color c
         r->enableScissoring(x,top,f.width,bottom-top);
         if(scroll) x-=layout::offset(f.overflow,uiTime()-since);
     }
-    r->drawString(f.text,false,x,y,f.font,color);
+    if(dimmed) r->drawStringWithColoredSections(f.text,false,*dimmed,x,y,f.font,color,tsl::unfocusedColor);
+    else r->drawString(f.text,false,x,y,f.font,color);
     if(f.overflow) r->disableScissoring();
 }
 
@@ -105,6 +107,7 @@ public:
 
 // Leave enough of the title visible for the native scrolling list label.
 class SettingItem : public Item {
+protected:
     layout::Line value{};
 public:
     using Item::Item;

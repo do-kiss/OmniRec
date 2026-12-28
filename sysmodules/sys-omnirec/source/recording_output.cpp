@@ -9,6 +9,7 @@
 #include "control.h"
 #include "omni_ini.hpp"
 #include "feedback_events.hpp"
+#include "feedback_hid.hpp"
 #include "timestamps.hpp"
 #include "hooks.hpp"
 #include "menu.hpp"
@@ -736,8 +737,8 @@ void poll(void *) {
             mappingAt=now+2000;
             std::scoped_lock lk(mutex);
             if(background && captureButton.needsPoll()) {
-                const bool wasActive=captureButton.active();
-                if(!captureButton.set(wasActive,true) && wasActive) {
+                const bool wanted=captureButton.wantsMapping();
+                if(!captureButton.set(wanted,true) && wanted) {
                     captureFailed=true;
                     LogLine("capture: remap lost, returning to system actions");
                 }
@@ -927,14 +928,14 @@ uint32_t setBackground(uint32_t enable) {
     // Session-only. The overlay owns the independent launcher boot flag.
     const bool block=enable && blockCapture(effective(settings.load(),launchMask.load(),reservedKeys.load()));
     // On boot the controllers can enumerate after the launcher starts.
+    if(enable) LogSession(logging);
     captureFailed=false;
     if(!captureButton.set(block,block)) {
         if(!enable) return 5;
         captureFailed=true;
         LogLine("capture: mapping failed, system actions unchanged");
     }
-    if(enable) LogSession(logging);
-    else {
+    if(!enable) {
         LogBeginDrain();
         logUnloadMemory("requested");
     }
@@ -973,7 +974,8 @@ Info snapshot() {
     i.countdownAlpha=countAlpha.load();
     i.gapStep=gapStep.load();
     i.videoFlags=useMp4.load() | (recordedLayers.load()<<1);
-    i.captureStatus=replayMode.load() | (captureFailed?4:0);
+    const bool waiting=captureButton.wantsMapping() && !captureButton.active();
+    i.captureStatus=replayMode.load() | ((captureFailed || waiting)?4:0);
     i.connections=ams::drain::connections.load();
     i.enabled=background.load();
     i.busy=backgroundBusy();
@@ -992,19 +994,36 @@ Info snapshot() {
     else std::memcpy(i.status,rec.sink.message,sizeof i.status);
     return i;
 }
+static unsigned probeControllerLight(unsigned slot) {
+    using namespace feedback;
+    if(!hidGetSharedmemAddr() || !retainLightService()) return ProbeDeferred;
+    ProbeResult result=ProbeDeferred;
+    Controller::lightTarget(slot,[&](HidsysUniquePadId id) {
+        result=Controller::probeLight(id);
+        return true;
+    });
+    hidsysExit();
+    return result;
+}
 uint32_t configure(uint64_t request) {
     const uint32_t raw=uint32_t(request);
     using namespace ams;
     std::scoped_lock lk(mutex);
     if(drain::committed) return 3;
+    if(request==(feedback::ProbeLight|1) || request==(feedback::ProbeLight|9)) {
+        if(active || pending || !feedback::canProbeLight()) return feedback::ProbeDeferred;
+        return probeControllerLight(request&15);
+    }
+    if(request==feedback::PreviewStatus) return feedback::previewResult.load();
     if(request==feedback::EndPreview) { feedback::endPreview(nowMs()); return 0; }
     if((request>>56)==(feedback::Preview>>56)) {
         unsigned scene;
         feedback::Effect effect{};
-        if(!feedback::decode(request,scene,effect,feedback::Preview)) return 2;
+        const unsigned source=(request>>40)&15;
+        if(source>9 || !feedback::decode(request&~(15ull<<40),scene,effect,feedback::Preview)) return 2;
         const auto seconds=scene==feedback::Countdown?countdown(ams::mitm::applet::settings.load()):0;
         if(scene==feedback::Countdown && !seconds) feedback::endPreview(nowMs());
-        else feedback::preview(effect,seconds,nowMs());
+        else feedback::preview(effect,seconds,nowMs(),source);
         return 0;
     }
     if(active || pending || g_tx_net.load()) return 1;
@@ -1030,7 +1049,7 @@ uint32_t configure(uint64_t request) {
     Preferences prefs{raw,countAlpha.load(),useMp4.load(),replayMode.load(),gapStep.load(),recordedLayers.load()};
     if(!applyUpdate(prefs,request)) return 2;
     if(effective(raw,launchMask.load(),reservedKeys.load())!=raw) return 4;
-    const bool previous=captureButton.active();
+    const bool previous=captureButton.wantsMapping();
     if(!captureButton.set(background.load() && blockCapture(raw))) {
         captureFailed=true;
         return 5;
@@ -1155,6 +1174,10 @@ static void countdownGesture(CountdownClock::Input source,Gesture event) {
     rec.sink.status("Ready");
 }
 void menuAction(uint32_t command) {
+    const unsigned source=command>>8;
+    if(source>9) return;
+    command&=255;
+    if(command==1 || command==2 || command==4) feedback::owner.store(source);
     if(command==3) {
         countdownGesture(CountdownClock::Menu,Gesture::Release);
         auto suppressed=Session::Suppressed;
@@ -1223,14 +1246,14 @@ bool menuKeys(uint32_t held) {
     prev=down;
     return down;
 }
-uint32_t captureMapping(uint64_t pad,bool& cached) {
+uint32_t captureMapping(uint64_t pad) {
     if(!background.load()) return MappingInactive;
-    return captureButton.mappingResult(HidsysUniquePadId{pad},&cached);
+    return captureButton.mappingResult(HidsysUniquePadId{pad});
 }
 uint64_t feedbackDeadline(uint64_t now) { return deadline.until(now); }
 bool retainLightService() { return captureButton.retainLightService(); }
-bool captureHeld(bool shared,bool allowTap,bool& fast) {
-    return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()));
+bool captureHeld(bool shared,bool allowTap,bool& fast,unsigned& hint) {
+    return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()),&hint);
 }
 uint32_t shortcutConfig() {
     if(!background.load()) return 0;

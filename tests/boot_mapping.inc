@@ -5,7 +5,6 @@ using namespace ams;
 struct FsFileSystem {};
 struct FsFile {std::string path;};
 using s64=int64_t;
-u64 status=0;
 constexpr int FsOpenMode_Read=1,FsReadOption_None=0;
 #define R_SUCCEEDED(rc) ((rc)==0)
 #define MAKERESULT(m,d) ((m)|((d)<<9))
@@ -24,6 +23,20 @@ int serviceDispatchInOut(Service*,int cmd,u64,u32& result){
     assert(cmd==34);result=MappingInactive;return 0;
 }
 #include "boot_actual.hpp"
+void checkLite() {
+    FsFileSystem sd;
+    mappingReady=false;
+    char ini[1024];
+    assert(omnirec::ini::encode(omnirec::ini::DefaultConfig,ini,sizeof ini));
+    files[omnirec::ini::file]=ini;
+    PrepareBootMapping(&sd);
+    files.erase(omnirec::ini::file);
+    assert(bootHid && CheckCaptureMapping(3)==MappingCaptureOnly);
+    dev[3].map.other=7;
+    assert(CheckCaptureMapping(3)==MappingOther);
+    dev[3].map.other=9;
+    assert(ConnectMappingService() && !bootHid);
+}
 void check() {
     FsFileSystem sd;
     const auto records=files;
@@ -50,7 +63,7 @@ void check() {
     prepare();
     assert(bootHid && sys==sessions+1);
     files.clear(); // The first 1271 must not depend on an SD read.
-    assert(CheckCaptureMapping(2)==MappingCaptureOnly && bootHidden==1);
+    assert(CheckCaptureMapping(2)==MappingCaptureOnly);
     assert(CheckCaptureMapping(0)==MappingUnowned);
     assert(CheckCaptureMapping(3)==MappingUnowned);
     dev[2].map.other=1;

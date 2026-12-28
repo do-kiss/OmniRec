@@ -13,13 +13,15 @@ static std::string effectLabel(fb::Effect e) {
 // both HID services. Never leave a preview running after hiding the overlay.
 static fb::Timeline<fb::Controller> previewPlayer;
 static bool remotePreview=false;
+static unsigned countdownPreviewData() {
+    if(remotePreview) return (packet&15)==2?(packet>>11)&0xfffff:0;
+    if(!previewPlayer.previewEnd) return 0;
+    const auto now=uiTime();
+    if(now>=previewPlayer.previewEnd) return 0;
+    return (previewPlayer.total<<16)|unsigned(previewPlayer.previewEnd-now);
+}
 static void drawPreviewRing(Renderer *r) {
-    unsigned data=0;
-    if(remotePreview && (packet&15)==2) data=(packet>>11)&0xfffff;
-    else if(previewPlayer.previewEnd) {
-        const auto now=uiTime();
-        if(now<previewPlayer.previewEnd) data=(previewPlayer.total<<16)|unsigned(previewPlayer.previewEnd-now);
-    }
+    const auto data=countdownPreviewData();
     const auto left=data&65535;
     if(left && left<=5000)
         menuCard::draw(r,tsl::cfg::FramebufferWidth/2,tsl::cfg::FramebufferHeight/2,
@@ -44,15 +46,94 @@ public:
         setBoundaries(getX(),getY(),getWidth(),42);
     }
 };
+static fb::ProbeResult probeHomeLight(unsigned slot,u64 id) {
+    if(previewPlayer.pending() || previewPlayer.device.hasLight) return fb::ProbeDeferred;
+    if(!serviceIsActive(&server) && coreAbsent())
+        return fb::Controller::probeLight(HidsysUniquePadId{id});
+    // A live core serializes the probe with its own cues. Never fall back
+    // to a local write if the service is starting, busy or out of date.
+    const u64 request=fb::ProbeLight|slot;
+    u32 result=0;
+    if(connectServer() && R_SUCCEEDED(serviceDispatchInOut(&server,21,request,result))) {
+        if(result==fb::ProbeAccepted) return fb::ProbeAccepted;
+        if(result==fb::ProbeRejected) return fb::ProbeRejected;
+    }
+    return fb::ProbeDeferred;
+}
+#include "feedback_availability.hpp"
+static void lockFeedback(Item *row,bool locked) {
+    if(!row || row->isLocked==locked) return;
+    row->isLocked=locked;
+    if(locked) {
+        row->setTextColor(tsl::unfocusedColor);
+        row->setValueColor(tsl::unfocusedColor);
+    } else {
+        row->clearTextColor();
+        row->clearValueColor();
+    }
+}
+// Keep one layout and scrolling viewport for the entire value. Include
+// the divider in the disabled span so identical translated names are safe.
+class FeedbackItem : public SettingItem {
+    fb::Effect effect{};
+    unsigned caps=0;
+    std::vector<std::string> dimmed;
+    void refreshColors() {
+        dimmed.clear();
+        if(effect.motor && !(caps&fb::Controller::MotorAvailable))
+            dimmed.emplace_back(std::string(tr(motorLabels[effect.motor]))+(effect.light?" · ":""));
+        if(effect.light && !(caps&fb::Controller::LightAvailable))
+            dimmed.emplace_back(std::string(effect.motor?" · ":"")+tr(lightLabels[effect.light]));
+    }
+public:
+    using SettingItem::SettingItem;
+    void setEffect(fb::Effect e) {
+        effect=e;
+        setValue(effectLabel(e));
+        refreshColors();
+    }
+    void setCapabilities(unsigned mask) {
+        if(mask==caps) return;
+        caps=mask;
+        refreshColors();
+    }
+    void drawValue(Renderer *r,s32 offset,bool clicked) override {
+        if(isLocked || dimmed.empty()) return SettingItem::drawValue(r,offset,clicked);
+        const auto color=(m_focused && ult::useSelectionValue)?
+            (clicked?tsl::clickTextColor:tsl::selectedValueTextColor):tsl::onTextColor;
+        const auto y=r->getVerticalCenterBaseline(getY(),m_listItemHeight,value.font);
+        paintLine(r,value,getX()+getWidth()-19-value.width,y,color,0,97,647,true,&dimmed);
+    }
+};
 class FeedbackMenu : public tsl::Gui {
+    FeedbackAvailability hardware;
+    u64 pollAt=0,pollUntil=0;
+    unsigned previewSlot=0;
     unsigned scene,seconds;
     RecorderFrame *frame=nullptr;
     fb::Effect effect;
-    Item *parent,*timing=nullptr;
+    FeedbackItem *parent;
+    Item *timing=nullptr;
     Heading *title=nullptr;
     List *list=nullptr;
-    using Bar=DependentBar<tsl::elm::TrackBarV2>;
-    using Steps=DependentBar<tsl::elm::NamedStepTrackBarV2>;
+    // Ultrahand calls the focused element before Gui::handleInput. Check
+    // ownership here so the first key from a different pad cannot edit a bar.
+    template<class Slider> class FeedbackBar : public DependentBar<Slider> {
+        using Base=DependentBar<Slider>;
+    public:
+        using Base::Base;
+        FeedbackMenu *menu=nullptr;
+        bool handleInput(u64 down,u64 held,const HidTouchState& touch,HidAnalogStickState l,HidAnalogStickState r) override {
+            if(down) menu->input(down,false);
+            return Base::handleInput(down,held,touch,l,r);
+        }
+        bool onTouch(tsl::elm::TouchEvent event,s32 x,s32 y,s32 px,s32 py,s32 ix,s32 iy) override {
+            if(event==tsl::elm::TouchEvent::Touch) menu->input(0,true);
+            return Base::onTouch(event,x,y,px,py,ix,iy);
+        }
+    };
+    using Bar=FeedbackBar<tsl::elm::TrackBarV2>;
+    using Steps=FeedbackBar<tsl::elm::NamedStepTrackBarV2>;
     Bar *strength=nullptr,*brightness=nullptr;
     Steps *motor=nullptr,*lamp=nullptr,*repeat=nullptr,*speed=nullptr;
     std::vector<unsigned> lights;
@@ -71,11 +152,15 @@ class FeedbackMenu : public tsl::Gui {
         return e;
     }
     void dependencies(fb::Effect e) {
-        frame->previewEnabled=e.enabled() && (scene!=fb::Countdown || seconds);
-        if(strength) strength->disabled=!e.motor;
-        brightness->disabled=!e.light;
-        speed->disabled=!e.light || e.light==fb::Solid;
-        if(repeat) repeat->disabled=!e.light;
+        if(motor) motor->disabled=!(hardware.caps&fb::Controller::MotorAvailable);
+        lamp->disabled=!(hardware.caps&fb::Controller::LightAvailable);
+        lockFeedback(timing,!hardware.caps);
+        if(strength) strength->disabled=motor->disabled || !e.motor;
+        brightness->disabled=lamp->disabled || !e.light;
+        speed->disabled=brightness->disabled || e.light==fb::Solid;
+        if(repeat) repeat->disabled=brightness->disabled;
+        frame->previewEnabled=((strength && !strength->disabled) || !brightness->disabled)
+            && (scene!=fb::Countdown || seconds);
     }
     void sync() {
         if(timing) timing->setValue(tr(effect.cadence==fb::Once?"At start only":"Every second"));
@@ -89,6 +174,7 @@ class FeedbackMenu : public tsl::Gui {
         dependencies(effect);
     }
     template<class T> T *bindBar(T *bar) {
+        bar->menu=this;
         bar->setSimpleCallback([this,bar](s16,s16) {
             if(bar->disabled) return;
             if(remotePreview || previewPlayer.pending()) stopPreview();
@@ -118,45 +204,92 @@ class FeedbackMenu : public tsl::Gui {
             return false;
         }
         effect=next;
-        parent->setValue(effectLabel(effect));
+        parent->setEffect(effect);
         title->setText(heading());
         sync();
         return true;
     }
     void tryPreview() {
         title->setText(heading());
-        const auto e=selection();
+        auto e=selection();
+        if(!motor || motor->disabled) e.motor=0;
+        if(lamp->disabled) e.light=0;
+        const auto source=hardware.slot;
         const auto now=uiTime();
         if(!serviceIsActive(&server) && coreAbsent()) {
             remotePreview=false;
-            previewPlayer.device.unavailable=false;
+            previewPlayer.device.resetResult();
+            previewPlayer.device.preview=true;
+            previewPlayer.device.preferred=source;
             previewPlayer.begin(e,{},now,now+seconds*1000,true);
             return;
         }
         previewPlayer.reset(now);
         u32 rc=0;
-        const u64 request=fb::request(scene,e,fb::Preview);
+        const u64 request=fb::request(scene,e,fb::Preview)|(u64(source)<<40);
         if(connectServer() && R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc)) && !rc) {
             remotePreview=true;
+            previewSlot=source;
+            pollAt=now+120;
+            pollUntil=now+600;
             packetTick=0;
         } else title->error(rc==1?tr("Stop recording first"):tr("Feedback unavailable"));
     }
 public:
-    FeedbackMenu(unsigned i,fb::Effect e,Item *item,unsigned n):scene(i),seconds(n),effect(e),parent(item){}
+    FeedbackMenu(unsigned i,fb::Effect e,FeedbackItem *item,unsigned n):scene(i),seconds(n),effect(e),parent(item){}
     ~FeedbackMenu() override { stopPreview(); }
     bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
+        // Ultrahand pops the page if B is unhandled. Check before switching
+        // input sources, which can itself stop the preview and hide the ring.
+        if((down&HidNpadButton_B) && scene==fb::Countdown) {
+            if(remotePreview) menuHeartbeat(true);
+            if(countdownPreviewData()) {
+                stopPreview();
+                return true;
+            }
+            return false;
+        }
         const bool tapped=ult::simulatedNextPage.exchange(false);
+        const bool touch=tapped || (ult::stillTouching.load() && hardware.slot!=9);
+        if(down || touch) input(down,touch);
         if(!(down&HidNpadButton_Y) && !tapped) return false;
-        if(frame->previewEnabled) tryPreview();
+        if(frame->previewEnabled && hardware.slot) tryPreview();
         return true;
     }
+    void input(u64 down,bool touch) {
+        if(hardware.refreshDevices(down,touch)) refreshControls();
+    }
+    void refreshControls() {
+        if((remotePreview && previewSlot!=hardware.slot) ||
+           (previewPlayer.pending() && previewPlayer.device.preferred!=hardware.slot)) stopPreview();
+        sync();
+        auto focused=getFocusedElement();
+        if(focused && ((motor && motor->disabled && (focused==motor || focused==strength)) ||
+           (lamp->disabled && (focused==lamp || focused==brightness || focused==speed || focused==repeat)) ||
+           (focused==timing && !hardware.caps))) removeFocus();
+    }
+    void previewFailure(unsigned result) {
+        hardware.observe(result);
+        if(hardware.refreshDevices()) refreshControls();
+        title->error(tr("Feedback unavailable"));
+    }
     void update() override {
-        if(!previewPlayer.pending() && !previewPlayer.device.unavailable) return;
+        if(hardware.refreshDevices()) refreshControls();
+        if(remotePreview && pollAt && uiTime()>=pollAt) {
+            pollAt=0;
+            const u64 request=fb::PreviewStatus;
+            u32 rc=0;
+            if(serviceIsActive(&server) && R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) {
+                if(!rc && uiTime()<pollUntil) pollAt=uiTime()+80;
+                else if(rc!=1) previewFailure(rc);
+            } else title->error(tr("Feedback unavailable"));
+        }
+        if(!previewPlayer.pending() && !previewPlayer.device.failed) return;
         if((packet&15)>=11) { stopPreview(); return; }
         previewPlayer.advance(uiTime(),0);
-        if(previewPlayer.device.unavailable) {
-            previewPlayer.device.unavailable=false;
-            title->error(tr("Feedback unavailable"));
+        if(previewPlayer.device.failed) {
+            previewFailure(previewPlayer.device.result());
+            previewPlayer.device.resetResult();
         }
     }
     tsl::elm::Element *createUI() override {
@@ -170,6 +303,8 @@ public:
             timing=new AutoRow<tsl::elm::MiniListItem>(tr("Trigger mode"));
             timing->setClickListener([this](u64 down) {
                 if(!(down&HidNpadButton_A)) return false;
+                input(HidNpadButton_A,timing->getInputMode()!=tsl::InputMode::Controller);
+                if(timing->isLocked) return true;
                 auto next=effect;
                 next.cadence=effect.cadence==fb::Once?fb::EachSecond:fb::Once;
                 save(next);
@@ -197,28 +332,28 @@ public:
         speed=choices("LED speed",{tr("Very slow"),tr("Slow"),tr("Standard"),tr("Fast"),tr("Very fast")});
         if(scene!=fb::Countdown && scene!=fb::Running)
             repeat=choices("LED repeats",{"1×","2×","3×","4×","5×"});
+        hardware.refreshDevices();
         sync();
         frame->setContent(list);
         return frame;
     }
 };
-static Item *addFeedback(List *list,const omnirec::ini::Config& config) {
-    Item *countdownRow=nullptr;
+template<class Refresh> static void addFeedback(List *list,const omnirec::ini::Config& config,FeedbackItem *(&rows)[fb::Count],Refresh refresh) {
     auto header=new Heading(tr("Controller feedback"));
     list->addItem(header);
     for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Saved,fb::Cancel,fb::Failed}) {
-        auto item=new AutoRow<SettingItem>(tr(sceneLabels[i]));
-        if(i==fb::Countdown) countdownRow=item;
-        item->setValue(effectLabel(config.controller.scenes[i]));
-        item->setClickListener([i,item,header](u64 down) {
+        auto item=new AutoRow<FeedbackItem>(tr(sceneLabels[i]));
+        rows[i]=item;
+        item->setEffect(config.controller.scenes[i]);
+        item->setClickListener([i,item,header,refresh](u64 down) {
             if(!(down&HidNpadButton_A)) return false;
+            refresh(item->getInputMode()!=tsl::InputMode::Controller);
             if(item->isLocked) return true;
             omnirec::ini::Config cfg{};
             if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) header->error(tr("Settings not saved"));
-            else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],static_cast<Item*>(item),omnirec::countdown(cfg.recording.config));
+            else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],static_cast<FeedbackItem*>(item),omnirec::countdown(cfg.recording.config));
             return true;
         });
         list->addItem(item);
     }
-    return countdownRow;
 }

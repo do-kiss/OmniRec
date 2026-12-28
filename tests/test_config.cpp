@@ -40,7 +40,18 @@ int main() {
         assert(input.recording.gapStep==out.recording.gapStep);
         assert(input.showNames==out.showNames && input.logging==out.logging);
     }
-    fs::create_directory("sdmc:");
+    // Fresh SD install: the language directory exists but there is no INI.
+    fs::create_directories(OMNI_CONFIG_DIR "/lang");
+    Config first{};
+    first.controller.scenes[feedback::Countdown].strength=0;
+    assert(!fs::exists(file) && load<OverlayFile>(first));
+    for(unsigned i=0;i<feedback::Count;i++) {
+        const auto &e=first.controller.scenes[i];
+        assert(e.valid(i) && e.strength==70 && e.repeats==1 && e.brightness==10 && e.speed==2);
+        assert(e.cadence==(i==feedback::Countdown?feedback::Once:feedback::Normal));
+    }
+    const auto bytes=OverlayFile::read(file,buffer,sizeof buffer);
+    assert(View(buffer,bytes).find("countdown = off,70,off,once,10,3\n")!=View::npos);
     bool mode=true;
     assert(loadHistory(mode) && !mode);
     Config disk{};

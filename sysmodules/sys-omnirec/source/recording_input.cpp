@@ -29,7 +29,6 @@ namespace ams::mitm::applet {
                 if (t0 == 0) { t0 = armTicksToNs(armGetSystemTick()); last_sampling = st.sampling_number; }
                 if (st.sampling_number != last_sampling && !said_live) {
                     said_live = true;
-                    LogLine("shot: the Capture button is readable");
                 }
                 if (!said_live && !said_dead && armTicksToNs(armGetSystemTick()) - t0 > UINT64_C(60000000000)) {
                     said_dead = true;
@@ -81,22 +80,72 @@ namespace ams::mitm::applet {
             using namespace ::omnirec::feedback;
             static constinit Timeline<Controller> player{};
             static bool ledService=false;
-            const auto command=event.load(std::memory_order_relaxed)?event.exchange(0):0;
-            if(!command && !player.pending()) return 0;
+            static constinit Effect running{};
+            static u64 devices=0,nextCheck=0,settle=0;
+            u64 command=0;
+            if(event.load(std::memory_order_relaxed)) {
+                lightBusy.store(true);
+                command=event.exchange(0);
+            }
+            if(!command && !player.pending() && !running.light) return 0;
             const auto now=armTicksToNs(armGetSystemTick())/1000000;
+            auto ensureLight=[] {
+                if(!ledService) ledService=::omnirec::retainLightService();
+                return ledService;
+            };
             if(command) {
                 auto effect=Effect::unpack(uint32_t(command));
-                auto loop=Effect::unpack(command>>32);
-                if((effect.light || loop.light) && !ledService) {
-                    ledService=::omnirec::retainLightService();
-                    if(!ledService) effect.light=loop.light=0;
+                running=Effect::unpack(command>>32);
+                auto loop=running;
+                player.device.preview=(command&(1ull<<28))!=0;
+                player.device.preferred=command>>60;
+                player.device.loopPreferred=player.device.preview?owner.load():player.device.preferred;
+                player.device.resetResult();
+                if(!player.device.loopPreferred) running=loop={};
+                devices=player.device.preferred && (effect.enabled() || loop.light)?
+                    Controller::topology(player.device.preferred):0;
+                nextCheck=now+350;
+                settle=0;
+                if(!devices) {
+                    player.device.failed=(effect.motor?1u:0u)|(effect.light?2u:0u);
+                    effect={};
+                    loop={};
+                } else if((effect.light || loop.light) && !ensureLight()) {
+                    if(effect.light) player.device.failed|=Controller::LightAvailable;
+                    effect.light=loop.light=0;
                 }
                 const unsigned seconds=(command>>29)&7;
                 const auto end=seconds?previewDeadline(): ::omnirec::feedbackDeadline(now);
                 player.begin(effect,loop,now,end,seconds!=0);
+                if(player.device.preview) previewResult.store(player.device.result());
+            } else if(now>=nextCheck) {
+                // Piggyback on input polls. A missing LED does not schedule
+                // timer wakes or IPC renewals while waiting for a reconnect.
+                nextCheck=now+350;
+                const auto live=Controller::topology(player.device.preferred);
+                const bool changed=live!=devices;
+                if(changed) {
+                    devices=live;
+                    settle=live && running.light?now+700:0;
+                    if(player.digit && !player.previewEnd) {
+                        // Retain the real countdown clock, never replay a digit.
+                        player.stop(now);
+                        player.restUntil=0;
+                    } else player.reset(now);
+                }
+                if(changed || (settle && now>=settle)) {
+                    if(!changed) settle=0;
+                    if(live && running.light && !player.pending() && ensureLight())
+                        player.begin({},running,now);
+                }
             }
             const auto wait=player.advance(now,player.digit? ::omnirec::feedbackDeadline(now):0);
-            if(ledService && !player.pending()) { hidsysExit(); ledService=false; }
+            if(ledService && !player.lightDue && !player.loop.light &&
+               !(player.digit && (player.cue.light || player.resume.light))) {
+                hidsysExit();
+                ledService=false;
+                lightBusy.store(false);
+            } else if(command && !ledService) lightBusy.store(false);
             return player.pending()?now+wait:0;
         }
 
@@ -129,22 +178,18 @@ namespace ams::mitm::applet {
                     const bool menu=::omnirec::menuKeys(padGetButtons(&pad));
                     const bool wasDown=hold.down;
                     const bool sharedCapture=capture.Held();
-                    const bool physical=::omnirec::captureHeld(sharedCapture,!menu && key==::omnirec::Capture,fastCapture);
+                    unsigned hint=0;
+                    const bool physical=::omnirec::captureHeld(sharedCapture,!menu && key==::omnirec::Capture,fastCapture,hint);
                     const bool fired=hold.update(menu?0:key,key?padGetButtons(&pad):0,key==::omnirec::Capture && physical,
                                    armTicksToNs(armGetSystemTick())/1000000,::omnirec::holdMs(shortcut));
+                    if(fired) {
+                        using namespace ::omnirec;
+                        const auto source=key==Capture?
+                            feedback::Controller::captureSource(hint):
+                            feedback::Controller::buttonsSource(masks[key]);
+                        feedback::owner.store(source);
+                    }
                     if(fired || wasDown!=hold.down) ::omnirec::shortcutInput(hold.down,fired);
-                    static u64 pressStart=0,firstSample=0;
-                    if(!wasDown && hold.down) {
-                        if(key==::omnirec::Capture) LogLine("capture: press shared=%d",int(sharedCapture));
-                        pressStart=hold.since;
-                        firstSample=capture.last_sampling;
-                    }
-                    if(key==::omnirec::Capture && (fired || (wasDown && !hold.down))) {
-                        const auto elapsed=armTicksToNs(armGetSystemTick())/1000000;
-                        LogLine("capture: shortcut %s after %llu ms (threshold %u ms) shared=%d streamUpdated=%d",
-                            fired?"triggered":"released",static_cast<unsigned long long>(elapsed-pressStart),
-                            ::omnirec::holdMs(shortcut),int(sharedCapture),int(capture.last_sampling!=firstSample));
-                    }
                     if (home.PressedEdge()) {
                         g_home_button_tick.store(armGetSystemTick(), std::memory_order_relaxed);
                         LogLine("homebtn: HOME pressed");

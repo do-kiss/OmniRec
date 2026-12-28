@@ -8,11 +8,11 @@ struct Device {
     unsigned pulses=0,stops=0,lights=0,kind=0,level=0,loops=0,cleared=0;
     bool on=false,busy=false;
     unsigned peak=0,base=0;
-    void led(Effect e,unsigned n) {
+    bool led(Effect e,unsigned n) {
         ++lights;kind=e.light;loops=n;
         auto spec=pattern(e);
         peak=spec.steps[0].level;
-        base=spec.base;
+        base=spec.base; return true;
     }
     void clear(){ ++cleared;kind=0; }
     void expired(){kind=0;}

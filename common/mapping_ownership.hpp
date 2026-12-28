@@ -37,9 +37,25 @@ protected:
         if(R_FAILED(check(&current,&normal))) return MappingReadError;
         return normal?MappingCaptureOnly:MappingOther;
     }
+    // Lite on HOS 23 reports the integrated controls as type 4. Never
+    // treat an external debug pad as the built-in controller.
+    static bool eligible(HidsysUniquePadId id,HidsysUniquePadType type) {
+        if(type!=HidsysUniquePadType_DebugPadController)
+            return type==HidsysUniquePadType_Embedded || type==HidsysUniquePadType_LeftController ||
+                   type==HidsysUniquePadType_FullKeyController;
+        HidNpadInterfaceType iface{};
+        if(R_FAILED(hidsysGetUniquePadInterface(id,&iface)) || iface!=HidNpadInterfaceType_Unknown4)
+            return false;
+        HidsysUniquePadId pads[2]{};
+        s32 count=0;
+        return !R_FAILED(hidsysGetUniquePadsFromNpad(HidNpadIdType_Handheld,pads,2,&count)) &&
+               count==1 && pads[0].id==id.id;
+    }
     static bool identity(HidsysUniquePadId id,HidsysUniquePadType type,u64& key) {
         key=(u64(type)+1)<<56;
-        if(type==HidsysUniquePadType_Embedded) return true;
+        // Integrated controls have no Bluetooth address. Keep type 4 in
+        // its own recovery slot to avoid claiming a type 0 mapping.
+        if(type==HidsysUniquePadType_Embedded || type==HidsysUniquePadType_DebugPadController) return true;
         BtdrvAddress address{};
         if(R_FAILED(hidsysGetUniquePadBluetoothAddress(id,&address))) return false;
         u64 mac=0;
@@ -58,8 +74,7 @@ public:
         if(!present) return MappingDisconnected;
         HidsysUniquePadType type{};
         if(R_FAILED(hidsysGetUniquePadType(id,&type))) return MappingReadError;
-        if(type!=HidsysUniquePadType_Embedded && type!=HidsysUniquePadType_LeftController &&
-           type!=HidsysUniquePadType_FullKeyController) return MappingUnsupported;
+        if(!eligible(id,type)) return MappingUnsupported;
         u64 key=0;
         if(!identity(id,type,key)) return MappingReadError;
         const int slot=find(key);

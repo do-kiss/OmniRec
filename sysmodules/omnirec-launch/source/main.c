@@ -141,7 +141,7 @@ finish:
 void Launcher(bool warm);
 bool Running(u64 tid);
 bool ConnectMappingService(void);
-void ReportMappingProbe(Service *service);
+void ReportMappingFailure(Service *service);
 int RunController(u64 expected,bool warm) {
     const u64 core=0x420000000524543Aull;
     // A may already have committed to unregistering. Allow one cold
@@ -192,12 +192,11 @@ int RunController(u64 expected,bool warm) {
         svcSleepThread(25000000);
     }
     if(!enabled) return 1;
-    ReportMappingProbe(&ctl);
+    ReportMappingFailure(&ctl);
     for(;;) {
         u32 state=0;
         if(R_FAILED(serviceDispatchOut(&ctl,27,state))) break;
         if(!state) break;
-        ReportMappingProbe(&ctl);
         if(state==2) showHud();
         svcSleepThread(50000000);
     }

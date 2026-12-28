@@ -30,9 +30,15 @@ struct Effect {
     }
 };
 struct Profile {
-    Effect scenes[Count]{};
-    constexpr Profile() { scenes[Countdown].cadence=Once; }
+    // Initialize the last effect in full. On devkitA64 16.1, assigning its
+    // cadence after implicit array initialization lost the other defaults.
+    static_assert(Countdown==5 && Count==6);
+    Effect scenes[Count]{{},{},{},{},{},Effect{.cadence=Once}};
 };
+constexpr uint64_t ProbeLight=0xe400000000000000ull;
+// Use distinct replies so an older core's generic IPC error is never a rejection.
+enum ProbeResult : unsigned { ProbeDeferred=0x50, ProbeAccepted, ProbeRejected };
+constexpr uint64_t PreviewStatus=0xe300000000000000ull;
 constexpr uint64_t Preview=0xe100000000000000ull, EndPreview=0xe200000000000000ull;
 constexpr uint64_t Command=0xe000000000000000ull;
 constexpr uint64_t request(unsigned scene,Effect e,uint64_t command=Command) { return command|(uint64_t(scene)<<32)|e.pack(); }
@@ -51,14 +57,18 @@ struct Pattern {
         ms+=(base*25/2)*(fade+hold);
     }
 };
-constexpr Pattern pattern(Effect e) {
+constexpr Pattern pattern(Effect e,bool preview=false) {
     Pattern p;
     const auto light=e.light,peak=e.brightness;
     // Countdown cues fit inside a digit even at the slowest rate. Sum all
     // ticks before converting half-millisecond hardware intervals to ms.
     if(e.cadence!=Normal) {
         p.base=ticks[e.speed]/2;
-        if(light==Breathe) { p.add(peak,4,1); p.add(0,4,3); }
+        if(light==Breathe) {
+            p.add(peak,4,1);
+            if(preview && peak>=2) { p.add(peak/2,2,1); p.add(0,1,3); }
+            else p.add(0,4,3);
+        }
         else if(light==Heart) { p.add(peak,0,2); p.add(0,0,1); p.add((peak+1)/2,0,2); p.add(0,0,7); }
         else if(light>=Single && light<=Thrice) {
             for(unsigned i=0;i<light;i++) { p.add(peak,0,1); p.add(0,0,i+1==light?5:1); }
@@ -71,7 +81,16 @@ constexpr Pattern pattern(Effect e) {
     if(light!=Solid) p.base=ticks[e.speed];
     if(light==Breathe) {
         // Symmetric ramps and a short dark tail. Keep the 24-tick period.
-        p.add(peak,10,1); p.add(0,10,3);
+        p.add(peak,10,1);
+        // A finite preview reaches a low level before the final fade to
+        // zero. Intermediate holds are part of the same ten falling ticks.
+        if(preview && peak>=3) {
+            p.add((peak*2+1)/3,3,1);
+            p.add((peak+2)/5,3,1);
+            p.add(0,2,3);
+        } else if(preview && peak==2) {
+            p.add(1,4,1); p.add(0,5,3);
+        } else p.add(0,10,3);
     }
     else if(light==Heart) { p.add(peak,0,2); p.add(0,0,1); p.add((peak+1)/2,0,2); p.add(0,0,7); }
     else if(light==Solid) { p.add(peak,0,12); p.add(peak,0,12); }
@@ -111,7 +130,7 @@ template<class Device> struct Player {
         loop={}; remaining=0;
     }
     void renew(uint64_t now) {
-        device.led(loop,0);
+        if(!device.led(loop,0)) { loop={}; return; }
         const unsigned ms=pattern(loop).ms;
         // Renew near 9.6 s at a whole-cycle boundary before the 12 s timeout.
         lightDue=now+((9600+ms/2)/ms)*ms;
@@ -141,8 +160,7 @@ template<class Device> struct Player {
         stop(now);
         current=e;
         loop=follow;
-        if(e.light) {
-            device.led(e,e.repeats);
+        if(e.light && device.led(e,e.repeats)) {
             lightDue=now+pattern(e).ms*e.repeats;
         }
         remaining=pulses(e.motor);

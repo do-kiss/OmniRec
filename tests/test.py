@@ -4,7 +4,11 @@ from sample_frames import scene
 with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","test_feedback.cpp","-o",tmp+"/feedback"],check=True)
     subprocess.run([tmp+"/feedback"],check=True)
-    subprocess.run(["c++","-O2","-std=c++20","-I../common","test_feedback_hid.cpp","-o",tmp+"/feedback_hid"],check=True)
+    with open("../sysmodules/sys-omnirec/source/recording_input.cpp") as src:
+        source=src.read()
+    with open(tmp+"/feedback_step.hpp","w") as step:
+        step.write(source[source.index("u64 StepFeedback()"):source.index("void InputThread(")])
+    subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I"+tmp,"test_feedback_hid.cpp","-o",tmp+"/feedback_hid"],check=True)
     subprocess.run([tmp+"/feedback_hid"],check=True)
     subprocess.run(["c++","-O2","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_config.cpp","-o",tmp+"/config"],check=True)
     subprocess.run([tmp+"/config"],cwd=tmp,check=True)

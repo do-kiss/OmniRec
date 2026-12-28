@@ -53,32 +53,17 @@ namespace ams::mitm::applet {
                     out.SetValue(::omnirec::setBackground(enable));
                     R_SUCCEED();
                 }
-                u32 mappingBusy=0,cacheHits=0,cacheHidden=0;
                 Result CaptureMapping(sf::Out<u32> out,u64 pad) {
-                    bool cached=false;
-                    const auto result=::omnirec::captureMapping(pad,cached);
-                    if(cached) {
-                        ++cacheHits;
-                        if(result==MappingCaptureOnly) ++cacheHidden;
-                    }
-                    if(result==MappingBusy) ++mappingBusy;
-                    out.SetValue(result);
+                    out.SetValue(::omnirec::captureMapping(pad));
                     R_SUCCEED();
                 }
-                Result ProbeCounts(u64 ready,u64 status,u64 opens,u64 per,u64 any,u64 lastPer,u64 lastAny,u64 result,u64 boot) {
-                    constexpr const char *reasons[]={"unavailable","capture-only","inactive","busy","read-error","unsupported","unowned","other-mapping","not-custom","disconnected"};
-                    const unsigned last=unsigned(result);
-                    static bool reported=false;
-                    if(!reported) {
+                Result ProbeCounts(u64,u64,u64,u64,u64,u64,u64,u64,u64 boot) {
+                    const auto result=unsigned(boot&255);
+                    if(result==MappingReadError || result==MappingUnavailable) {
+                        static bool reported=false;
+                        if(!reported) LogLine("capture: startup mapping unavailable rc=%u",result);
                         reported=true;
-                        const unsigned loaded=boot&255,first=(boot>>8)&255;
-                        LogLine("mapping-boot: preload=%s queries=%u hidden=%u first=%s",
-                            loaded<std::size(reasons)?reasons[loaded]:"unknown",unsigned(boot>>16)&0xffffff,
-                            unsigned(boot>>40),first<std::size(reasons)?reasons[first]:"unknown");
                     }
-                    LogLine("mapping-probe: ready_ms=%llu rc=0x%x HOME_at_ready=%u opens=%u 1271=%u last_ms=%llu 1272=%u last_ms=%llu hidden=%u busy_total=%u cache_hits=%u cache_hidden=%u last=%s",
-                        (unsigned long long)ready,unsigned(status),unsigned(status>>32),unsigned(opens),
-                        unsigned(per),(unsigned long long)lastPer,unsigned(any),(unsigned long long)lastAny,unsigned(result>>32),mappingBusy,cacheHits,cacheHidden,last<std::size(reasons)?reasons[last]:"unknown");
                     R_SUCCEED();
                 }
                 Result MenuPixels(u32 right,const sf::InBuffer &pixels) {

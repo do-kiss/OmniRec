@@ -55,6 +55,12 @@ struct Config {
     bool showNames=false,logging=false;
     feedback::Profile controller{};
 };
+inline constexpr Config DefaultConfig{};
+static_assert([] {
+    for(unsigned i=0;i<feedback::Count;i++)
+        if(!DefaultConfig.controller.scenes[i].valid(i)) return false;
+    return true;
+}());
 inline constexpr const char *scenes[]={"start","recording","saved","cancelled","failed","countdown"};
 inline constexpr const char *motors[]={"off","short","long","double","triple"};
 inline constexpr const char *lights[]={"off","single","double","triple","breathe","heartbeat","rapid","solid","slow"};
@@ -250,7 +256,7 @@ template<class FS> bool load(Config& config) {
     FS::prepare();
     if(!recover<FS>()) return false;
     if(!FS::missing(file)) return readConfig<FS>(config);
-    config=Config{};
+    config=DefaultConfig;
     return save<FS>(config);
 }
 template<class FS> bool setEffect(unsigned scene,feedback::Effect e) {

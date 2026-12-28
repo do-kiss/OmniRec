@@ -12,7 +12,7 @@ reasons=logger[logger.index('enum ViewerReason'):logger.index('void SetViewerRea
 wait=core[core.index('const char *CaptureWaitStatus()'):core.index('    /* v0.7.24: "SFTG"')]
 driver=vic[vic.index('static const char *ReadyDriver()'):vic.index('    void RunVicBlit(')]
 
-switch=code[code.index('static bool backgroundBusy()'):code.index('uint32_t configure(')]
+switch=code[code.index('static bool backgroundBusy()'):code.index('static unsigned probeControllerLight(')]
 switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
 service=(src/'service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as td:
 #include "menu.hpp"
 #include "overlay_config.hpp"
 #include "feedback_events.hpp"
+unsigned probeControllerLight(unsigned slot){return slot==1?omnirec::feedback::ProbeAccepted:omnirec::feedback::ProbeRejected;}
 using RecordingFile=omnirec::ini::OverlayFile;
 bool logging=false,writing=false;
 bool LogEnable(bool enabled){writing=enabled;return true;}
@@ -50,6 +51,7 @@ struct {
     bool blocked=false,fail=false;
     int stops=0;
     bool active()const{return blocked;}
+    bool wantsMapping()const{return blocked;}
     bool set(bool b,bool=false){
         if(fail && b)return false;
         if(!b)++stops;
@@ -137,8 +139,15 @@ int main(){
     assert(flipBoot()==BootState::Error && background);
     fs::create_directories(fs::path(LAUNCH_DIR).parent_path());
     assert(bootState()==BootState::Off);
+    feedback::event.store(0);
+    assert(configure(feedback::ProbeLight|1)==feedback::ProbeAccepted);
+    assert(configure(feedback::ProbeLight|9)==feedback::ProbeRejected);
+    feedback::lightBusy.store(true);
+    assert(configure(feedback::ProbeLight|1)==feedback::ProbeDeferred);
+    feedback::lightBusy.store(false);
     const feedback::Effect cue{feedback::Short,70,feedback::Twice,1,7,2,feedback::EachSecond};
     assert(!configure(feedback::request(feedback::Countdown,cue,feedback::Preview)));
+    assert(configure(feedback::ProbeLight|1)==feedback::ProbeDeferred);
     assert(feedback::previewing && ((feedback::event.load()>>29)&7)==countdown(settings.load()));
     assert(!configure(feedback::EndPreview) && !feedback::previewing);
     const feedback::Effect light{0,50,feedback::Breathe,1};
@@ -146,6 +155,7 @@ int main(){
     assert(feedback::profile.scenes[feedback::Running].pack()==light.pack());
     assert(configure(feedback::request(feedback::Running,{1,30,0,1}))==2);
     active=true;
+    assert(configure(feedback::ProbeLight|1)==feedback::ProbeDeferred);
     feedback::notify(feedback::Start);
     assert(!configure(feedback::request(feedback::Countdown,cue,feedback::Preview)));
     assert(configure(feedback::request(feedback::Countdown,cue))==1);

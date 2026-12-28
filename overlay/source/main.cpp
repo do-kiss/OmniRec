@@ -571,17 +571,15 @@ class IndicatorsMenu : public tsl::Gui {
     OpacityBar *alpha,*countBar;
     std::vector<std::string> slots{tr("Off"),tr("Top left"),tr("Top center"),tr("Top right"),tr("Bottom left"),tr("Bottom center"),tr("Bottom right")};
     std::vector<std::string> delaySteps{tr("Off"),formatLabel("{n} s","1"),formatLabel("{n} s","2"),formatLabel("{n} s","3"),formatLabel("{n} s","4"),formatLabel("{n} s","5")};
-    Item *countdownRow=nullptr;
+    FeedbackAvailability hardware;
+    FeedbackItem *rows[fb::Count]{};
     void updateCountdownRow(unsigned seconds) {
         countBar->disabled=seconds==0;
-        if(!countdownRow || countdownRow->isLocked==(seconds==0)) return;
-        countdownRow->isLocked=seconds==0;
-        if(countdownRow->isLocked) {
-            countdownRow->setTextColor(tsl::unfocusedColor);
-            countdownRow->setValueColor(tsl::unfocusedColor);
-        } else {
-            countdownRow->clearTextColor();
-            countdownRow->clearValueColor();
+        for(unsigned i=0;i<fb::Count;i++) {
+            if(!rows[i]) continue;
+            rows[i]->setCapabilities(hardware.caps);
+            lockFeedback(rows[i],!hardware.caps || (i==fb::Countdown && !seconds) ||
+                         (i==fb::Running && !(hardware.caps&fb::Controller::LightAvailable)));
         }
     }
     void refresh() {
@@ -606,6 +604,14 @@ class IndicatorsMenu : public tsl::Gui {
         refresh();
     }
 public:
+    bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
+        const bool touch=ult::stillTouching.load() && hardware.slot!=9;
+        if((down || touch) && hardware.refreshDevices(down,touch)) updateCountdownRow(delay->getIndex());
+        return false;
+    }
+    void update() override {
+        if(hardware.refreshDevices()) updateCountdownRow(delay->getIndex());
+    }
     IndicatorsMenu(u32 &value,u32 &percent):config(value),countAlpha(percent) {}
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Visuals and haptics"));
@@ -644,7 +650,10 @@ public:
         bind(alpha);
 
         omnirec::ini::Config cfg{};
-        if(omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) countdownRow=addFeedback(list,cfg);
+        if(omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) addFeedback(list,cfg,rows,[this](bool touch) {
+            if(hardware.refreshDevices(HidNpadButton_A,touch)) updateCountdownRow(delay->getIndex());
+        });
+        hardware.refreshDevices(HidNpadButton_A,Item::getInputMode()!=tsl::InputMode::Controller,true);
         refresh();
         frame->setContent(list);
         return frame;
@@ -874,6 +883,7 @@ class RecordButton : public AutoRow<Item> {
         r->drawString(m_value,false,getX()+m_maxWidth+47+shake(uiTime()-deniedSince),y,20,errorInk());
     }
 public:
+    bool touchHeld() const { return touching; }
     RecordButton():AutoRow<Item>(tr("Start recording")) { enableTouchHolding(); }
 
     bool onClick(u64 keys) override {
@@ -1224,7 +1234,9 @@ public:
             if(!online || !info.enabled || saveStart || requestPending) return true;
             noticeUntil=0;
             const u32 command=info.active==2?4:info.active?2:1;
-            const bool ok=R_SUCCEEDED(serviceDispatchIn(&server,28,command));
+            const auto source=FeedbackAvailability::inputSlot(HidNpadButton_A,action->touchHeld());
+            const u32 routedCommand=command|(source<<8);
+            const bool ok=R_SUCCEEDED(serviceDispatchIn(&server,28,routedCommand));
             requestPending=ok;
             if(ok) {
                 message=tr("Request sent");

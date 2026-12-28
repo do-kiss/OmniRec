@@ -47,7 +47,6 @@ class ProbeServer final : public sf::hipc::ServerManager<2,Options,6> {
         server->AcknowledgeMitmSession(&original,&client);
         R_TRY(this->AcceptMitmImpl(server,
             sf::CreateSharedObjectEmplaced<IMappingProbe,MappingProbe>(decltype(original)(original),client),original));
-        MappingProbe::connected();
         R_SUCCEED();
     }
 };
@@ -55,13 +54,10 @@ ProbeServer manager;
 alignas(os::ThreadStackAlignment) constinit u8 stack[16_KB];
 constinit os::ThreadType worker;
 alignas(os::MemoryPageSize) constinit u8 heap[1024_KB];
-constinit u64 readyMs=0,status=0;
-constinit u64 counters[9]{};
 constinit MappingOwnership bootOwner{};
 constinit os::SdkMutex bootLock;
 bool bootHid=false;
-unsigned preloadResult=MappingUnavailable,firstBootResult=MappingUnavailable;
-unsigned bootQueries=0,bootHidden=0;
+unsigned preloadResult=MappingInactive;
 
 // Use the launcher's existing mount. Never open files in a HOME request.
 int readBootFile(FsFileSystem *sd,const char *path,void *dst,size_t capacity) {
@@ -117,12 +113,11 @@ extern "C" bool LauncherLogging(FsFileSystem *sd) {
     return n>0 && omnirec::ini::decode({ini,size_t(n)},config) && config.logging;
 }
 extern "C" void PrepareBootMapping(FsFileSystem *sd) {
-    if(unsigned(status)!=0) return;
     char ini[1024];
     omnirec::ini::Config config{};
     const int n=readBootFile(sd,omnirec::ini::file,ini,sizeof ini);
     MappingOwnership candidate{};
-    MappingResult result=MappingReadError;
+    MappingResult result=n==0?MappingInactive:MappingReadError;
     if(n>0 && omnirec::ini::decode({ini,size_t(n)},config)) {
         result=MappingInactive;
         if(omnirec::blockCapture(config.recording.config))
@@ -152,12 +147,8 @@ extern "C" bool ConnectMappingService() {
 extern "C" unsigned CheckCaptureMapping(u64 pad) {
     if(!mappingReady.load()) {
         std::scoped_lock lk(bootLock);
-        if(!mappingReady.load()) {
-            const unsigned result=bootHid?bootOwner.inspect(HidsysUniquePadId{pad}):MappingUnavailable;
-            if(!bootQueries++) firstBootResult=result;
-            if(result==MappingCaptureOnly) ++bootHidden;
-            return result;
-        }
+        if(!mappingReady.load())
+            return bootHid?bootOwner.inspect(HidsysUniquePadId{pad}):MappingUnavailable;
     }
     std::scoped_lock lk(serviceLock);
     if(!mappingReady.load()) return MappingUnavailable;
@@ -165,36 +156,18 @@ extern "C" unsigned CheckCaptureMapping(u64 pad) {
     if(R_FAILED(serviceDispatchInOut(&mappingService,34,pad,result))) return MappingUnavailable;
     return result;
 }
-extern "C" void MappingCounts(unsigned opens,unsigned per,unsigned any,u64 lastPer,u64 lastAny,u64 decision) {
-    counters[0]=readyMs; counters[1]=status; counters[2]=opens; counters[3]=per;
-    counters[4]=any; counters[5]=lastPer; counters[6]=lastAny; counters[7]=decision;
-    std::scoped_lock lk(bootLock);
-    counters[8]=preloadResult|(u64(firstBootResult)<<8)|(u64(bootQueries&0xffffff)<<16)|(u64(bootHidden&0xffffff)<<40);
-}
-extern "C" void ReportMappingProbe(::Service *ctl) {
-    static u64 sent[9]{},next=0,lastReport=0;
-    const auto now=armTicksToNs(armGetSystemTick())/1000000;
-    MappingProbe::report();
-    // HOME may query both controllers each frame. Aggregate SD log writes.
-    if(lastReport && now-lastReport<1000) return;
-    if(now<next && !std::memcmp(sent,counters,sizeof(sent))) return;
-    lastReport=now;
-    next=now+10000;
-    std::memcpy(sent,counters,sizeof(sent));
-    struct Payload { u64 fields[9]; } data;
-    std::memcpy(&data,counters,sizeof(data));
+extern "C" void ReportMappingFailure(::Service *ctl) {
+    // Preserve the wire layout for a resident launcher across a hot update.
+    if(preloadResult!=MappingReadError && preloadResult!=MappingUnavailable) return;
+    struct Payload { u64 fields[9]; } data{};
+    data.fields[8]=preloadResult;
     static_cast<void>(serviceDispatchIn(ctl,33,data));
 }
 void Main() {
     if(R_FAILED(sm::Initialize())) return;
     os::InitializeEvent(&requested,false,os::EventClearMode_AutoClear);
     const Result rc=startProbe();
-    readyMs=armTicksToNs(armGetSystemTick())/1000000;
     if(R_SUCCEEDED(rc) && R_SUCCEEDED(pmdmntInitialize())) {
-        os::ProcessId pid{};
-        const Result home=pm::dmnt::GetProcessId(&pid,ncm::ProgramId{ncm::SystemAppletId::Qlaunch.value});
-        const u64 atReady=R_SUCCEEDED(home)?1:pm::ResultProcessNotFound::Includes(home)?0:2;
-        status=rc.GetValue()|(atReady<<32);
         // Only B can request a session. The HID server remains installed even
         // with auto-start disabled. Sleep until the next request, without polling.
         bool warm=false;
