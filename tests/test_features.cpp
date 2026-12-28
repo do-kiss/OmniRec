@@ -182,6 +182,10 @@ void simulate(unsigned rate) {
 }
 void capturePolicy() {
     using namespace omnirec::capture;
+    static_assert(!supportsFirmware(0,false) && !supportsFirmware(16,false));
+    static_assert(supportsFirmware(17,false) && supportsFirmware(20,false));
+    static_assert(supportsFirmware(21,false) && supportsFirmware(23,false));
+    static_assert(!supportsFirmware(23,true) && !supportsFirmware(24,false));
     static_assert(IdleNs==2000000000ULL);
     static_assert(loanLimit(720,~0u,false)==30);
     static_assert(loanLimit(1080,Size720,false)==30);

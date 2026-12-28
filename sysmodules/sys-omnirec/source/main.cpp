@@ -2,6 +2,7 @@
 // capture backend. See NOTICE and LICENSE at the project root.
 // C handles HOME mapping queries. B requests a recording session after boot.
 #include <stratosphere.hpp>
+#include "omni_version.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -600,9 +601,7 @@ namespace ams {
          * M76: ArmFileNumber still used `strstr` and carried the same bug:
          * "sweep stream sw=768" read `sw` out of "sweep" and fell back to 0.
          * Both now share arm_file.hpp, which has a host test. */
-        /* M98: read once. A test install has sdmc:/sys-omnirec.armed; a
-         * release install has sdmc:/config/OmniRec/config.ini (or
-         * nothing: the defaults), turned into the same tokens. */
+        // Generate capture defaults once. User settings are loaded separately.
         constinit char g_arm_buf[512] = {};
         constinit size_t g_arm_len = 0;
         constinit bool g_arm_loaded = false;
@@ -626,7 +625,6 @@ namespace ams {
             mitm::applet::g_nvstream_qp   = mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "nvqp", 20);
             mitm::applet::g_nvstream_gop  = mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "nvgop", 0);
             mitm::applet::g_cap720_armed  = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "cap720");
-            mitm::applet::g_anyfw_armed   = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "anyfw");
             mitm::applet::g_stream_volume.store(sft::volume::Normalize(mitm::applet::armfile::Number(g_arm_buf, g_arm_len, "streamvol", 100)));
             mitm::applet::g_audio_enabled.store(mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "audio"));
             mitm::applet::g_nvab_armed = mitm::applet::armfile::Contains(g_arm_buf, g_arm_len, "nvab");
@@ -1104,20 +1102,19 @@ namespace ams {
         /* M76: this line used to print jpg=off before jpg was parsed, and
          * called every build a "read-only observer". The flag dump below is
          * the record of what this boot armed. */
-        mitm::applet::LogLine("sys-omnirec v0.9.83: up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
+        mitm::applet::LogLine("sys-omnirec v" OMNI_VERSION ": up (grc IPC interceptor %s), built against Atmosphere %d.%d.%d",
                               mitm::applet::g_grc_armed ? "ARMED" : "off",
                               ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
         {
             const auto api = exosphere::GetApiInfo();
             const u32 hv = hosversionGet();
-            mitm::applet::LogLine("Atmosphere %u.%u.%u, firmware %u.%u.%u (built with Atmosphere %u.%u.%u, tested on firmware 22.5.0 and 23.0.1)",
+            mitm::applet::LogLine("Atmosphere %u.%u.%u, firmware %u.%u.%u (built with Atmosphere %u.%u.%u)",
                                   api.GetMajorVersion(), api.GetMinorVersion(), api.GetMicroVersion(),
                                   HOSVER_MAJOR(hv), HOSVER_MINOR(hv), HOSVER_MICRO(hv),
                                   ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
             /* v0.7.23 (#83): before, the library aborted here, before the log existed */
             if (hos::g_sft_firmware_newer_than_build) {
-                mitm::applet::LogLine("firmware %u.%u.%u is newer than Atmosphere %u.%u.%u knows: no stream until OmniRec is updated "
-                                      "(allow_untested_firmware = 1 in config.ini tries anyway)",
+                mitm::applet::LogLine("firmware %u.%u.%u exceeds the range known to Atmosphere %u.%u.%u. Update OmniRec to record.",
                                       HOSVER_MAJOR(hv), HOSVER_MINOR(hv), HOSVER_MICRO(hv),
                                       ATMOSPHERE_RELEASE_VERSION_MAJOR, ATMOSPHERE_RELEASE_VERSION_MINOR, ATMOSPHERE_RELEASE_VERSION_MICRO);
             }
@@ -1173,12 +1170,11 @@ namespace ams {
         mitm::applet::g_nv1080_armed  = ArmFileContains("nv1080");
         mitm::applet::g_nv1080_n      = ArmFileNumber("nv1080", 120);
         mitm::applet::g_cap720_armed  = ArmFileContains("cap720");
-        mitm::applet::g_anyfw_armed   = ArmFileContains("anyfw");
         mitm::applet::g_stream_volume.store(sft::volume::Normalize(ArmFileNumber("streamvol", 100)));
         mitm::applet::g_audio_enabled.store(ArmFileContains("audio"));
         mitm::applet::LogLine("install type from GetEntryType(sdmc:/sys-omnirec.armed) rc=0x%x", mitm::applet::g_arm_probe_rc);
 
-        mitm::applet::LogLine("%s: %.*s", mitm::applet::g_release_mode ? "release install, sdmc:/config/OmniRec/config.ini ->" : "TEST install, sdmc:/sys-omnirec.armed",
+        mitm::applet::LogLine("capture defaults (%s): %.*s", mitm::applet::g_release_mode ? "release" : "test",
                               static_cast<int>(g_arm_len), g_arm_buf);
         /* live is a mode of the H.264 stream: everything nvstream sets up, it needs */
         if (mitm::applet::g_live_armed) { mitm::applet::g_nvstream_armed = true; }
@@ -1394,7 +1390,7 @@ namespace ams::mitm::applet {
                 { "Paused - a manual, the eShop or another applet is open", "The stream comes back a few seconds after you close it." },
                 { "Streaming is turned off", "Turn it on in the OmniRec overlay or manager app." },
                 { "This app is excluded from streaming", "Remove it from the excluded apps in the manager app." },
-                { "This firmware is untested", "Updating OmniRec may help; allow_untested_firmware = 1 in config.ini tries anyway." },
+                { "Unsupported firmware", "Recording is unavailable on this firmware with this build of OmniRec." },
                 { "The video engine stopped responding", "Restart the console to stream again." },
                 { "Not enough memory to stream right now", "It tries again every few seconds." },
                 { "This game's picture was not found", "Restart the game. If it keeps happening, please send the log." },

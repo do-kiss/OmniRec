@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from PIL import ImageFont
 root=Path(__file__).resolve().parents[1]
+version=(root/'VERSION').read_text().strip()
 languages=Path(os.environ.get('ULTRAHAND_LANG',root.parent/'Ultrahand-Overlay/lang'))
 fonts=Path('/System/Library/Fonts')
 paths={'ko':fonts/'AppleSDGothicNeo.ttc','ja':next(fonts.glob('*角* W4.ttc')),
@@ -119,7 +120,7 @@ for f in sorted((root/'lang').glob('*.json')):
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
     test(176,20,'999.9 MB '+u['FREE'])
-    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}','0.9.83'))
+    test(331,19,d['Module v{n} · Version mismatch'].replace('{n}',version))
     test(278,19,d['Used: {n}'].replace('{n}','1999.99 GiB'))
     test(331,19,d['Video length'],23,d['Unreadable'])
     for v in ('Filename','Duration'):
@@ -150,7 +151,7 @@ for f in sorted((root/'lang').glob('*.json')):
         if '' in k:test(331,16,'9999/9999 · '+d['Files: {n}'].replace('{n}','999'),17,d[k])
     for v in ('On','Off'):
         room=372-66-measure((''+d[v]).encode(),20)+20
-        label=d['sys-module']+'0.9.83'
+        label=d['sys-module']+''+version
         assert measure(label.encode(),23)<=room,(code,label,room)
         test(room,23,label)
         test(278,23,label)

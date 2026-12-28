@@ -9,7 +9,7 @@ modules={
 }
 version=(base/'VERSION').read_text().strip()
 major,minor,patch=map(int,version.split('.'))
-out=base.parent/f'OmniRec-v{version}-23.6.0'
+out=base.parent/f'OmniRec-v{version}'
 def write(name,data):
     path=out/name
     path.parent.mkdir(parents=True,exist_ok=True)

@@ -120,7 +120,7 @@ else:
 # before main (hos::InitializeVersionInternal, std::abort 0xFFE) - every boot
 # of a console updated before OmniRec was (#83, #87: 23.5.0 against
 # 1.12.0). It records that instead; Main logs it and the stream treats the
-# firmware as untested (allow_untested_firmware = 1 overrides), so the console
+# firmware as unsupported, so the console
 # boots and the module tells the user to update.
 F4 = pathlib.Path(sys.argv[1]) / "libraries/libstratosphere/source/hos/hos_version_api.cpp"
 src4 = F4.read_text()

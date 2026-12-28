@@ -41,7 +41,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 APP_TITLE := OmniRec
 APP_AUTHOR := dokiss
-APP_VERSION := 0.9.83
+APP_VERSION := 0.9.84
 TARGET := OmniRec
 BUILD		:= build
 SOURCES		:= source

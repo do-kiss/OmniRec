@@ -2,6 +2,12 @@
 #include <cstdint>
 
 namespace omnirec::capture {
+constexpr unsigned MinFirmwareMajor=17;
+constexpr unsigned MaxFirmwareMajor=23;
+constexpr bool supportsFirmware(unsigned major, bool newerThanBuild) {
+    return major>=MinFirmwareMajor && major<=MaxFirmwareMajor && !newerThanBuild;
+}
+
 constexpr uint64_t IdleNs=2'000'000'000ull;
 constexpr uint32_t Size720=(1280u<<16)|720u;
 constexpr uint32_t Size1080=(1920u<<16)|1080u;

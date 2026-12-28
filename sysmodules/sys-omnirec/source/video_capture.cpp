@@ -132,7 +132,6 @@ namespace ams::mitm::applet {
     constinit bool g_nv1080_armed  = false;
     constinit bool g_cap720_armed  = false;
     constinit std::atomic<bool> g_scale1080{false};
-    constinit bool g_anyfw_armed   = false;
     constinit u32  g_nv1080_n      = 120;
     constinit bool g_nvp_armed     = false;
     constinit u32  g_nvp_n         = 30;
@@ -3730,17 +3729,17 @@ namespace ams::mitm::applet {
 
         void RunLive(u32 vfd, u32 nvmap_fd, u32 cmd_handle, u32 syncpt, u32 cfg_addr) {
             LogLine("   capture: ready to record");
-            /* M98: a release install captures only on the firmware it was
-             * tested on (22.x; v0.7.8: 21.x too, a user's 21.0.1; v0.7.11:
-             * 23.x, a user's 23.0.0); the debug reads and engine jobs assume it.
-             * v0.7.23: and only on a firmware the Atmosphere it was built with
-             * knows (a newer one used to abort it at boot, #83) */
+            // Check once before capture. A newer minor release can exceed the
+            // bundled Atmosphere version even within the allowed major range.
             {
                 const u32 v = hosversionGet();
-                if (g_release_mode && !g_anyfw_armed && (HOSVER_MAJOR(v) < 21 || HOSVER_MAJOR(v) > 23 || hos::g_sft_firmware_newer_than_build)) {
+                const bool newer = hos::g_sft_firmware_newer_than_build;
+                if (!::omnirec::capture::supportsFirmware(HOSVER_MAJOR(v), newer)) {
                     g_live_state.store(LiveState_Unsupported, std::memory_order_relaxed);
-                    LogLine("   live: firmware %u.%u.%u is untested (this build: 21.x-23.x) - not streaming. allow_untested_firmware = 1 in config.ini overrides.",
-                            HOSVER_MAJOR(v), HOSVER_MINOR(v), HOSVER_MICRO(v));
+                    LogLine("capture blocked: firmware %u.%u.%u, allowed majors %u-%u, newer than build=%u",
+                            HOSVER_MAJOR(v), HOSVER_MINOR(v), HOSVER_MICRO(v),
+                            ::omnirec::capture::MinFirmwareMajor, ::omnirec::capture::MaxFirmwareMajor,
+                            static_cast<unsigned>(newer));
                     VicStage("live:untested_fw");
                     SetViewerReason(ViewerReason_Unsupported);
                     for (;;) { static_cast<void>(UsbViewerPresent(300)); os::SleepThread(TimeSpan::FromSeconds(2)); }

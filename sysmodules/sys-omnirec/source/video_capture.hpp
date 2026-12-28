@@ -152,7 +152,6 @@ namespace ams::mitm::applet {
     extern bool g_stream_inplace;   /* v0.7.25: the VIC reads the game's buffers in place (off: stream-copy.txt) */
     extern bool g_nv1080_armed;   /* M90: 1080p encoder probe (frame 0, GOP, timed) */
     extern u32  g_nv1080_n;
-    extern bool g_anyfw_armed;    /* M98: capture on firmware this build was not tested on */
     extern bool g_cap720_armed;   /* M93: stream 1080p content scaled to 720p (the M86-M89 behaviour) */
     extern std::atomic<bool> g_scale1080;   /* v0.7.20 (#65): docked pictures between 720p and 1080p scaled up to 1080p */
     extern bool g_nvp_armed;      /* M83: IDR + P frames probe */
@@ -243,7 +242,7 @@ namespace ams::mitm::applet {
         LiveState_Streaming  = 4,
         LiveState_Wedged     = 5,   /* an engine stalled: no streaming until reboot */
         LiveState_NotArmed   = 6,   /* "live" is not in the arm file */
-        LiveState_Unsupported = 7,  /* M98: untested firmware; allow_untested_firmware=1 overrides */
+        LiveState_Unsupported = 7,  /* Firmware outside this build's recording range */
         LiveState_Excluded   = 8,   /* v0.1.1b: the running app is on the never-attach list */
     };
     extern std::atomic<bool> g_stream_enabled;
