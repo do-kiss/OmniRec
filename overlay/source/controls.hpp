@@ -58,16 +58,18 @@ public:
 
 // Ultrahand normally scrolls only the focused label. Preserve its original
 // value, radio controls and interaction, and give long titles a local viewport.
-template<class Base,bool FocusOnly=false>
+template<class Base,bool FocusOnly=false,int MinFont=18>
 class AutoRow : public Base {
     u64 since=0;
     std::string last;
 public:
     using Base::Base;
-    void draw(Renderer* r) override {
-        const int room=int(this->getWidth())-this->valueReservedWidth(r)+16;
+    void draw(Renderer* r) override { drawInset(r,0); }
+protected:
+    void drawInset(Renderer* r,int inset) {
+        const int room=int(this->getWidth())-this->valueReservedWidth(r)+16-inset;
         auto& title=this->m_text_clean;
-        if(room<=0 || layout::width(r,title,23)<=room) {
+        if(room<=0 || (!inset && layout::width(r,title,23)<=room)) {
             since=0;
             return Base::draw(r);
         }
@@ -82,8 +84,8 @@ public:
         this->m_maxWidth=0;
         const auto ink=this->m_flags.m_hasCustomTextColor?this->m_customTextColor:
             this->m_focused && ult::useSelectionText?tsl::selectedTextColor:tsl::defaultTextColor;
-        const auto line=layout::fit(r,title,room,23,FocusOnly?23:18);
-        paintLine(r,line,this->getX()+19,
+        const auto line=layout::fit(r,title,room,23,FocusOnly?23:MinFont);
+        paintLine(r,line,this->getX()+19+inset,
             r->getVerticalCenterBaseline(this->getY(),this->m_listItemHeight,line.font),ink,since,97,647,scroll);
     }
 };

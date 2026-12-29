@@ -5,17 +5,23 @@ class History : public tsl::Gui {
     using Timeline=hist::Timeline;
     static constexpr int Header=116,Row=Timeline::Row,Band=Timeline::Band;
     Timeline timeline;
-    int collapsed=0,scrollBack=0;
+    hist::Selection marks;
+    std::vector<int> offsets;
+    std::vector<size_t> flights;
+    bool painting=false;
     hist::Catalog catalog;
     Hold hold;
     DurationScan scan;
-    size_t selected=0,erased=0,scrollRow=0;
+    size_t selected=0,scrollRow=0;
     unsigned shown=showCount;
     u64 repeatAt=0,noticeEnd=0;
     std::string notice,writer;
     u64 nextWriterCheck=0;
+    hist::CatalogRetry retry;
+    bool writerBusy=false,dragBar=false;
+    int grab=0;
     bool readable=false,dragged=false,prevA=false,prevZR=false;
-    bool showNames=false;
+    bool showNames=true,rightTime=false;
     bool noticeError=false;
     u64 noticeStart=0,loadTime=0;
     u64 scrollStart=0,lastReadError=0;
@@ -31,18 +37,30 @@ class History : public tsl::Gui {
         selected=std::min(selected,n?n-1:0);
         timeline.reveal(selected);
     }
-    void reload() {
+    void reload(bool automatic=false) {
+        if(!automatic) retry={};
         const auto previous=selected<catalog.entries.size()?catalog.entries[selected].key:std::string{};
         scrollStart=ms();
         scan.reset();
-        catalog=hist::Catalog{};
-        loadTime=ms();
-        readable=loadCatalog(catalog);
+        marks.clear(); painting=dragBar=false;
+        // Observe the writer before scanning so a save finishing during the scan
+        // is still visible as a transition on the next status check.
         bool busy=false;
         std::string current;
-        if(readWriter(current,busy)) writer=current;
-        catalog.exclude(writer);
+        if(readWriter(current,busy)) { writer=current; writerBusy=busy; }
+        loadTime=ms();
+        hist::Catalog fresh;
+        const bool ok=loadCatalog(fresh);
+        if(ok) fresh.exclude(writer);
+        const bool partial=!ok || fresh.incomplete;
+        // A live file can stay locked until recording ends. The writer transition
+        // refreshes it without repeatedly scanning the SD card during capture.
+        const bool retryErrors=partial && (!ok || writer.empty() || fresh.entries.empty());
+        retry.schedule(ms(),fresh.entries.empty(),retryErrors);
         nextWriterCheck=ms()+750;
+        if(automatic && partial && fresh.entries.size()<catalog.entries.size()) return;
+        readable=ok && (!fresh.incomplete || !fresh.entries.empty());
+        catalog=ok?std::move(fresh):hist::Catalog{};
         if(!previous.empty()) {
             const auto it=std::find_if(catalog.entries.begin(),catalog.entries.end(),
                 [&](const auto& e){ return e.key==previous; });
@@ -57,10 +75,10 @@ class History : public tsl::Gui {
         noticeStart=ms();
         noticeEnd=noticeStart+2900;
     }
-    void switchLine() {
+    void switchLine(bool right) {
         if(hold.phase!=Hold::Idle) return;
-        if(!omnirec::ini::saveHistory(!showNames)) { alert(tr("Cannot save display mode")); return; }
-        showNames=!showNames;
+        if(!omnirec::ini::saveHistory(right?showNames:!showNames,right?!rightTime:rightTime)) { alert(tr("Cannot save display mode")); return; }
+        if(right) rightTime=!rightTime; else showNames=!showNames;
         scrollStart=ms();
         scan.reset();
         noticeEnd=0;
@@ -70,66 +88,112 @@ class History : public tsl::Gui {
         if(hold.phase==Hold::Idle && selected<catalog.entries.size())
             tsl::changeTo<RecordDetails>(catalog.entries[selected]);
     }
+    void prepareFlight() {
+        flights.clear();
+        // Render visible targets plus the nearest marked row beyond each edge.
+        // The deletion set stays independent of the animation.
+        if(!marks.count) { flights.push_back(selected); return; }
+        const auto first=timeline.first();
+        for(size_t i=first;i>0;--i) {
+            if(marks.marked(i-1)) { flights.push_back(i-1); break; }
+        }
+        for(size_t i=first;i<catalog.entries.size();++i) {
+            if(!marks.marked(i)) continue;
+            flights.push_back(i);
+            if(timeline.y(i)>=Timeline::Height) break;
+        }
+    }
     void confirm() {
         scan.reset();
-        // Only an explicit ZR-held + fresh A after the full interval arrives here.
-        const auto &entry=catalog.entries[selected];
         hist::Catalog fresh;
         auto fs=fsdevGetDeviceFileSystem("sdmc");
         if(!fs || !loadCatalog(fresh)) { alert(tr("SD read error · Not deleted")); hold.cancel(ms()); return; }
-        auto it=std::find_if(fresh.entries.begin(),fresh.entries.end(),[&](const auto& r){return r.key==entry.key;});
-        if(it==fresh.entries.end() || !hist::unchanged(entry,*it)) {
-            reload(); hold={};
-            alert(tr("File changed · List refreshed")); return;
-        }
-        // Check the live ID again after scanning, directly before deletion.
-        if(const char* reason=deletionBlock(*it)) {
-            alert(reason);
-            hold.cancel(ms()); return;
+        // Both catalogs have the same order. Validate the entire batch before unlinking.
+        auto it=fresh.entries.begin();
+        bool duplicates=false;
+        for(size_t i=0;i<catalog.entries.size();++i) {
+            if(!marks.target(i,selected)) continue;
+            const auto& entry=catalog.entries[i];
+            while(it!=fresh.entries.end() && it->key!=entry.key) ++it;
+            if(it==fresh.entries.end() || !hist::unchanged(entry,*it)) {
+                reload(); hold={}; alert(tr("File changed · List refreshed")); return;
+            }
+            duplicates|=entry.duplicate;
+            if(const char* reason=deletionBlock(*it)) {
+                alert(reason); hold.cancel(ms()); return;
+            }
+            ++it;
         }
         size_t removed=0;
-        for(const auto& part:entry.parts) {
-            const std::string path=recordPath(part.name);
-            if(R_FAILED(fsFsDeleteFile(fs,path.c_str()))) break;
-            ++removed;
+        for(size_t i=0;i<catalog.entries.size();++i) {
+            if(!marks.target(i,selected)) continue;
+            for(const auto& part:catalog.entries[i].parts) {
+                const std::string path=recordPath(part.name);
+                if(R_FAILED(fsFsDeleteFile(fs,path.c_str()))) {
+                    hold={}; reload();
+                    alert(removed?tr("Some parts were not deleted"):tr("Delete failed · File kept"));
+                    return;
+                }
+                ++removed;
+            }
         }
-        if(removed!=entry.parts.size()) {
-            hold={}; reload();
-            alert(removed?tr("Some parts were not deleted"):tr("Delete failed · File kept"));
-            return;
-        }
-        if(entry.duplicate) {
-            hold={}; reload(); alert(tr("File deleted"),false); return;
-        }
+        // Compact once, retaining each survivor's original position across date groups.
         scrollStart=ms();
-        erased=selected;
-        const int previousScroll=timeline.scroll;
-        const bool lastOfGroup=timeline.header(erased) &&
-            (erased+1==catalog.entries.size() || timeline.header(erased+1));
-        collapsed=Row+(lastOfGroup?Band:0);
-        catalog.bytes-=entry.bytes;
-        catalog.entries.erase(catalog.entries.begin()+selected);
-        timeline.build(catalog.entries);
+        offsets.clear();
+        size_t keep=0,focus=0;
+        auto& rows=catalog.entries;
+        for(size_t i=0;i<rows.size();++i) {
+            if(marks.target(i,selected)) { catalog.bytes-=rows[i].bytes; continue; }
+            if(i<selected) ++focus;
+            offsets.push_back(timeline.y(i));
+            if(i!=keep) rows[keep]=std::move(rows[i]);
+            ++keep;
+        }
+        rows.resize(keep);
+        selected=focus;
+        marks.clear();
+        timeline.build(rows);
         clamp();
-        scrollBack=previousScroll-timeline.scroll;
+        for(size_t i=0;i<keep;++i)
+            offsets[i]=std::clamp(offsets[i],-Row,Timeline::Height)-timeline.y(i);
+        if(duplicates) { reload(); offsets.clear(); }
         hold.deleted(ms()); alert(tr("Recording deleted"),false);
     }
     struct Body : tsl::elm::Element {
         History& owner;
         explicit Body(History& h):owner(h) {}
-        void layout(u16,u16,u16,u16) override {}
-        void draw(Renderer *r) override { owner.drawPage(r,getX(),getY(),getWidth()); }
+        // Extend the touch bounds into Ultrahand's scrollbar gutter only.
+        static constexpr int Gutter=40;
+        void layout(u16 parentX,u16,u16 parentWidth,u16) override {
+            setBoundaries(getX(),getY(),parentX+parentWidth-getX()-10,getHeight());
+        }
+        void draw(Renderer *r) override { owner.drawPage(r,getX(),getY(),getWidth()-Gutter); }
         Element *requestFocus(Element*,tsl::FocusDirection) override { return this; }
         void drawHighlight(Renderer*) override {}
         void drawFocusBackground(Renderer*) override {}
-        bool onTouch(tsl::elm::TouchEvent e,s32,s32 y,s32,s32,s32,s32) override {
-            return owner.touch(e,y-getY());
+        bool onTouch(tsl::elm::TouchEvent e,s32 x,s32 y,s32,s32,s32,s32) override {
+            return owner.touch(e,y-getY(),x-getX()>=getWidth()-Gutter);
         }
     };
-    bool touch(tsl::elm::TouchEvent e,int y) {
+    bool touch(tsl::elm::TouchEvent e,int y,bool onBar) {
         using T=tsl::elm::TouchEvent;
         if(hold.phase!=Hold::Idle) { dragged=true; return true; }
-        if(e==T::Touch) { touchY=y; dragged=false; }
+        const int trackY=y-Header-Band;
+        if(e==T::Touch) {
+            touchY=y;
+            dragBar=timeline.limit && onBar && trackY>=0 && trackY<Timeline::Track;
+            dragged=dragBar;
+            const int offset=trackY-timeline.thumbOffset();
+            grab=offset>=0 && offset<timeline.thumbHeight()?offset:timeline.thumbHeight()/2;
+        }
+        if(dragBar) {
+            if(e==T::Release) dragBar=false;
+            else {
+                timeline.dragThumb(trackY-grab);
+                selected=timeline.first();
+            }
+            return true;
+        }
         if(e==T::Scroll || e==T::Hold) {
             if(std::abs(y-touchY)>12) dragged=true;
             if(dragged && !catalog.entries.empty()) {
@@ -170,30 +234,46 @@ class History : public tsl::Gui {
         const int bin=w-38;
         const auto color=moving?coral:ColorDescription;
         bounded(formatLabel("Folder: {n}",ROOT "/"),15,23,w-85,19,ColorText);
-        bounded(formatLabel("Count: {n}",std::to_string(catalog.entries.size())),15,49,w-85,19,ColorText);
+        const auto total=formatLabel("Count: {n}",std::to_string(catalog.entries.size()));
+        if(marks.count) {
+            const auto chosen=formatLabel("Selected: {n}",std::to_string(marks.count));
+            const auto line=layout::row(r,total,chosen,w-85,19,19);
+            lineAt(line.left,15,49,ColorText,loadTime);
+            lineAt(line.right,bin-32-line.right.width,49,marks.all(catalog.entries.size())?errorInk():moving?coral:ColorHighlight,loadTime);
+        } else bounded(total,15,49,w-85,19,ColorText);
         bounded(formatLabel("Used: {n}",amount(catalog.bytes)),15,75,w-85,19,ColorText);
         // Lid lifts while a recording approaches the open bin.
         const int lid=27-int((burst?0.f:t)*9);
         rect(bin-20,lid,40,4,color); rect(bin-7,lid-5,14,4,color);
         rect(bin-16,34,3,28,color); rect(bin+13,34,3,28,color); rect(bin-16,62,32,3,color);
         for(int d:{-6,0,6}) rect(bin+d-1,39,2,18,color);
-        if(now<noticeEnd) {
-            const auto f=layout::fit(r,notice,w-32,17,17);
-            noticeEnd=noticeStart+std::max<u64>(2900,1900+layout::scrollMs(f.overflow));
-            const int dx=noticeError?shake(now-noticeStart):0;
-            lineAt(f,w-16-f.width+dx,102,noticeError?errorInk():ColorDescription,noticeStart);
-        }
-        else if(!catalog.entries.empty()) {
+        const bool notifying=now<noticeEnd;
+        if(notifying || !catalog.entries.empty()) {
             const bool active=moving && hold.phase!=Hold::Returning;
-            std::string count=std::to_string(selected+1)+"/"+std::to_string(catalog.entries.size());
-            if(active) count+=" · "+formatLabel("Files: {n}",std::to_string(catalog.entries[selected].parts.size()));
-            const char* hint=!active?tr("Hold  to delete"):hold.phase==Hold::Ready?tr("Hold  + press  to delete"):tr("Release  to cancel");
-            const auto line=layout::row(r,count,hint,w-32,16,17);
+            const std::string index=catalog.entries.empty()?"":std::to_string(selected+1)+"/"+std::to_string(catalog.entries.size());
+            const char* hint=notifying?notice.c_str():!active?tr("Hold  to delete"):
+                hold.phase==Hold::Ready?tr("Hold  + press  to delete"):tr("Release  to cancel");
+            const bool error=notifying && noticeError;
+            const int room=w-32-(error?10:0);
+            const auto line=layout::row(r,index,hint,room,16,17);
             lineAt(line.left,15,102,ColorDescription,loadTime);
-            lineAt(line.right,w-16-line.right.width,102,active?coral:ColorDescription,active?hold.since:loadTime);
+            const auto& right=line.right;
+            if(notifying) noticeEnd=noticeStart+std::max<u64>(2900,1900+layout::scrollMs(right.overflow));
+            const int dx=error?shake(now-noticeStart):0;
+            lineAt(right,w-16-right.width+dx,102,error?errorInk():active?coral:ColorDescription,
+                   notifying?noticeStart:active?hold.since:loadTime);
         }
         rect(0,115,w,1,ColorDescription);
-        if(catalog.entries.empty()) bounded(readable?tr("No recordings yet"):tr("Cannot read recording folder"),15+(readable?0:shake(now-loadTime)),175,w-32,21,readable?ColorDescription:errorInk());
+        if(catalog.entries.empty()) {
+            const bool loading=retry.due && retry.attempts<=2;
+            const bool error=!loading && !readable;
+            bounded(loading?tr("Reading…"):error?tr("Cannot read recording folder"):tr("No recordings yet"),
+                    15+(error?shake(now-loadTime):0),175,w-32,21,error?errorInk():ColorDescription);
+        }
+        if(timeline.limit) {
+            r->drawRoundedRect(x+w+21,y+Header+Band+timeline.thumbOffset(),5,timeline.thumbHeight(),2,
+                               Renderer::a(dragBar?ColorHighlight:tsl::scrollBarColor));
+        }
         auto day=[&](size_t i,int top) {
             rect(6,top+6,4,21,ColorHighlight);
             text(catalog.entries[i].started.empty()?tr("Unknown"):catalog.entries[i].day(),20,top+23,17,ColorText);
@@ -204,28 +284,30 @@ class History : public tsl::Gui {
         const auto pinned=timeline.pinned();
         for(size_t i=first;i<catalog.entries.size() && timeline.y(i)<Timeline::Height+Band;i++) {
             int top=Header+timeline.y(i);
-            if(burst) {
-                const float msPassed=float(now-hold.since);
-                if(i>=erased) top+=int(collapsed*(1-Hold::ease(msPassed/(scrollBack>0?325.f:430.f))));
-                if(scrollBack>0) top-=int(scrollBack*(1-Hold::ease((msPassed-285.f)/255.f)));
-            }
+            if(burst && i<offsets.size())
+                top+=int(offsets[i]*(1-Hold::ease(float(now-hold.since)/430.f)));
             if(i!=pinned && timeline.header(i)) day(i,top-Band);
-            if(moving && i==selected) continue;
+            if(moving && marks.target(i,selected)) continue;
             const auto& rec=catalog.entries[i];
             if(i==selected) {
                 r->drawRoundedRect(x,y+top,w,Row-3,8,Renderer::a(ColorHighlight));
                 r->drawRoundedRect(x+3,y+top+3,w-6,Row-9,6,Renderer::a(tsl::Color(2,3,3,15)));
             }
-            const auto size=sizeText(rec.bytes);
+            const auto size=rightTime?lengthText(rec):sizeText(rec.bytes);
+            const int inset=marks.marked(i)?26:0;
+            if(inset) {
+                r->drawLine(x+14,y+top+22,x+20,y+top+28,Renderer::a(ColorHighlight));
+                r->drawLine(x+20,y+top+28,x+32,y+top+14,Renderer::a(ColorHighlight));
+            }
             const bool badge=rec.parts.size()>1 || rec.duplicate;
             const std::string badgeText=rec.duplicate?tr("Copy"):tr("Split");
             const auto tag=layout::fit(r,badgeText,w/4,15);
             const int bw=std::max(46,tag.width+14);
-            const auto line=layout::row(r,rangeText(rec),size,w-32-(badge?bw+10:0),17,19);
+            const auto line=layout::row(r,rangeText(rec),size,w-32-inset-(badge?bw+10:0),17,19);
             const int sx=w-16-line.right.width;
             const int bx=sx-bw-10;
-            lineAt(line.left,15,top+28,ColorDescription,loadTime);
-            lineAt(line.right,sx,top+28,ColorHighlight,loadTime);
+            lineAt(line.left,15+inset,top+28,ColorDescription,loadTime);
+            lineAt(line.right,sx,top+28,rightTime && rec.length==tr("Unreadable")?errorInk():ColorHighlight,loadTime);
             if(badge) {
                 r->drawRoundedRect(x+bx,y+top+9,bw,25,6,Renderer::a(tsl::Color(3,5,5,15)));
                 lineAt(tag,bx+(bw-tag.width)/2,top+27,tsl::Color(12,15,14,15));
@@ -241,20 +323,24 @@ class History : public tsl::Gui {
         r->disableScissoring();
         inTimeline=false;
         if(!catalog.entries.empty()) day(pinned,Header);
-        if(moving) {
-            const int origin=Header+timeline.y(selected)+38;
-            const int cx=int(w*.5f+(bin-w*.5f)*t-94*t*(1-t));
+        if(moving) r->enableScissoring(x,y,w,Header+Timeline::Height);
+        if(moving) for(size_t j=0;j<flights.size();++j) {
+            const auto i=flights[j];
+            const auto card=Hold::card(timeline.y(i),w,t);
+            const int origin=Header+card.center;
+            const float fan=flights.size()>1?float(j)/(flights.size()-1)-.5f:0.f;
+            const int cx=int(w*.5f+(bin-w*.5f)*t-(94+160*fan)*t*(1-t));
             const int cy=int(origin+(46-origin)*t-132*t*(1-t));
-            const int width=int((w-18)*(1-t)+18),h=int(66*(1-t)+12);
+            const int width=card.width,h=card.height;
             r->drawRoundedRect(x+cx-width/2,y+cy-h/2,width,h,5,Renderer::a(t>.75f?coral:ColorHighlight));
             if(width>52) r->drawRoundedRect(x+cx-width/2+2,y+cy-h/2+2,width-4,h-4,4,Renderer::a(tsl::Color(2,3,3,15)));
-            const auto& rec=catalog.entries[selected];
+            const auto& rec=catalog.entries[i];
             int left=cx-width/2+12;
             if(width>265) {
-                const auto size=sizeText(rec.bytes);
-                const int room=width-32-int(r->getTextDimensions(size,false,16).first);
-                lineAt(layout::fit(r,rangeText(rec),room,15,15),left,cy-9,ColorDescription,scrollStart);
-                text(size,left+room+8,cy-9,16,ColorHighlight);
+                const auto size=rightTime?lengthText(rec):sizeText(rec.bytes);
+                const auto line=layout::row(r,rangeText(rec),size,width-24,15,16,8);
+                lineAt(line.left,left,cy-9,ColorDescription,scrollStart);
+                lineAt(line.right,left+width-24-line.right.width,cy-9,ColorHighlight,scrollStart);
                 if(showNames) lineAt(layout::fit(r,rec.firstName(),width-24,16,16),left,cy+17,ColorText,scrollStart);
                 else bounded(lengthText(rec),left,cy+17,width-24,20,ColorText);
             } else if(width>115) {
@@ -262,6 +348,7 @@ class History : public tsl::Gui {
             }
             else if(width>52) rect(cx-width/4,cy-1,width/2,3,coral);
         }
+        if(moving) r->disableScissoring();
         if(burst) {
             float p=std::min(1.f,float(now-hold.since)/Hold::burst);
             // A short flash breaks into tumbling, tapered shards.
@@ -285,9 +372,9 @@ class History : public tsl::Gui {
     }
 public:
     tsl::elm::Element *createUI() override {
-        if(!omnirec::ini::loadHistory(showNames)) alert(tr("Cannot read display mode"));
+        if(!omnirec::ini::loadHistory(showNames,rightTime)) alert(tr("Cannot read display mode"));
         auto frame=new RecorderFrame(this,true);
-        frame->showNames=&showNames;
+        frame->historyRightTime=&rightTime;
         setPageHeader(frame,tr("Recordings"));
         reload();
         frame->setContent(new Body(*this));
@@ -297,20 +384,28 @@ public:
         if(shown!=showCount) {
             shown=showCount; hold={}; repeatAt=0; dragged=true; reload();
         }
-        // This custom viewport consumes ZL itself; do not leak a skip into the next list.
+        // Both triggers belong to this viewport. Do not leak skips into other lists.
         ::skipUp.store(false);
-        // Ultrahand posts footer taps after input. Consume the first slot
-        // before it synthesizes B, leaving physical B unchanged.
-        if(ult::simulatedBack.exchange(false)) switchLine();
+        ::skipDown.store(false);
+        // Consume the first two touch slots before Ultrahand synthesizes B/A.
+        if(ult::simulatedBack.exchange(false) && hold.phase==Hold::Idle) marks.paint(selected,catalog.entries,true);
 
+        if(ult::simulatedSelect.exchange(false) && hold.phase==Hold::Idle) switchLine(true);
         hold.tick(ms());
-        if(hold.phase==Hold::Idle && ms()>=nextWriterCheck) {
+        // Freeze the list while marked. Confirmation rechecks the live writer and files.
+        const bool canRefresh=hold.phase==Hold::Idle && !marks.count && !painting && !dragBar;
+        if(canRefresh && retry.ready(ms())) {
+            reload(true);
+        } else if(canRefresh && ms()>=nextWriterCheck) {
             nextWriterCheck=ms()+750;
             std::string current;
             bool busy=false;
-            if(readWriter(current,busy) && current!=writer) reload();
+            if(readWriter(current,busy)) {
+                if(current!=writer || (writerBusy && !busy)) reload();
+                else writerBusy=busy;
+            }
         }
-        if(hold.phase!=Hold::Idle || showNames) return;
+        if(hold.phase!=Hold::Idle || (showNames && !rightTime)) return;
         for(size_t i=timeline.first();i<catalog.entries.size() && timeline.y(i)<Timeline::Height;i++) {
             auto& rec=catalog.entries[i];
             if(rec.length.empty()) {
@@ -334,21 +429,35 @@ public:
             else if(hold.input(now,zr,freshA)) confirm();
             return true;
         }
-        if(!zr && (tapped || ((down&KEY_LEFT) && !(held&~u64(KEY_LEFT)&ALL_KEYS_MASK)))) {
+        if(!zr && (down&KEY_LEFT) && !(held&~u64(KEY_LEFT)&ALL_KEYS_MASK)) {
             tsl::goBack();
             return true;
         }
-        if(!zr && (down&HidNpadButton_ZL) && !((held|down)&~u64(HidNpadButton_ZL)&ALL_KEYS_MASK)) {
-            switchLine();
+        if(!zr && (down&HidNpadButton_Y)) {
+            painting=false;
+            marks.toggleAll(catalog.entries);
             return true;
+        }
+        if(!zr && (down&HidNpadButton_B) && marks.count) {
+            marks.clear(); painting=false; return true;
+        }
+        if(!zr && (down&(HidNpadButton_L|HidNpadButton_R))) {
+            switchLine(down&HidNpadButton_R);
+            return true;
+        }
+        if(!(held&HidNpadButton_ZL)) painting=false;
+        if(!zr && (down&HidNpadButton_ZL)) {
+            marks.paint(selected,catalog.entries,true);
+            painting=true; noticeEnd=0;
         }
         if(catalog.entries.empty()) return false;
         if(freshZR && !(held&HidNpadButton_A)) {
             timeline.reveal(selected);
+            painting=false; prepareFlight();
             hold.begin(now); noticeEnd=0; dragged=true; return true;
         }
         if(zr) return true;
-        if(down&HidNpadButton_A) { openSelected(); return true; }
+        if(tapped || (down&HidNpadButton_A)) { openSelected(); return true; }
         const u64 up=HidNpadButton_Up|HidNpadButton_StickLUp|HidNpadButton_StickRUp;
         const u64 dn=HidNpadButton_Down|HidNpadButton_StickLDown|HidNpadButton_StickRDown;
         if((held|down)&(up|dn)) {
@@ -356,10 +465,11 @@ public:
                 if((held|down)&up) { if(selected) --selected; }
                 else if(selected+1<catalog.entries.size()) ++selected;
                 clamp();
+                if(painting) marks.paint(selected,catalog.entries,false);
                 repeatAt=now+((down&(up|dn))?360:110);
             }
             return true;
         }
-        return false;
+        return painting;
     }
 };

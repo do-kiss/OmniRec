@@ -9,7 +9,7 @@
 struct Sink : IndexSink {
     omnirec::dates::Stamp startTime{};
     omnirec::dates::Stamp clockNow() { return {}; }
-    bool patchEnd(uint64_t,const unsigned char*,size_t) { return false; }
+    bool patchEnd(uint64_t at,const unsigned char*,size_t n) { return at+n<=size && at+n<=1536; }
     unsigned files{};
     uint64_t size{}, total{};
     bool open() { ++files; size=0; return true; }

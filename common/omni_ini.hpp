@@ -52,8 +52,9 @@ inline unsigned number(View v) {
 inline constexpr uint64_t LogOff=0xf100000000000000ULL,LogOn=LogOff+1;
 struct Config {
     Preferences recording{};
-    bool showNames=false,logging=false;
+    bool showNames=true,logging=false;
     feedback::Profile controller{};
+    bool rightTime=false;
 };
 inline constexpr Config DefaultConfig{};
 static_assert([] {
@@ -102,7 +103,8 @@ inline bool readEffect(View v,unsigned scene,feedback::Effect& e) {
 inline constexpr const char *layerKeys[]={"include_menu","include_overlays","include_badge","include_volume","include_quick_settings","include_power_menu"};
 static_assert(sizeof layerKeys/sizeof *layerKeys==LayerCount);
 inline bool decode(View text,Config& out) {
-    bool showNames=false,logging=false;
+    bool showNames=true,logging=false;
+    bool rightTime=false;
     feedback::Profile profile{};
     Preferences prefs{};
     auto& raw=prefs.config;
@@ -165,6 +167,8 @@ inline bool decode(View text,Config& out) {
             field=20; logging=flag!=0;
         } else if(section=="history" && key=="second_line" && (v=="duration" || v=="filename")) {
             field=15; showNames=v=="filename";
+        } else if(section=="history" && key=="top_right" && (v=="duration" || v=="size")) {
+            field=27+feedback::Count; rightTime=v=="duration";
         } else if(section=="filename") {
             if(key=="basis") {
                 const auto b=choice(v,bases);
@@ -185,7 +189,7 @@ inline bool decode(View text,Config& out) {
     if(!parse(text,read) || (seen&0xfffe)!=0xfffe) return false;
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
-    out={prefs,showNames,logging,profile};
+    out={prefs,showNames,logging,profile,rightTime};
     return true;
 }
 inline bool encode(const Config& config,char *buf,size_t capacity) {
@@ -198,14 +202,14 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
         "[shortcut]\nbuttons = %s\nhold_ms = %u\nreplay = %s\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
-        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\n\n[diagnostics]\nlogging = %s\n",
+        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\ntop_right = %s\n\n[diagnostics]\nlogging = %s\n",
         qualities[raw&3],resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
         enabled(VideoLayer::Menu),enabled(VideoLayer::Overlays),enabled(VideoLayer::Badge),
         enabled(VideoLayer::Volume),enabled(VideoLayer::Quick),enabled(VideoLayer::Power),
         keys[modeOf(raw)],holdMs(raw),replayModes[prefs.replay],gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
-        config.showNames?"filename":"duration",flags[config.logging]);
+        config.showNames?"filename":"duration",config.rightTime?"duration":"size",flags[config.logging]);
     if(n<=0 || size_t(n)>=capacity) return false;
     for(unsigned i=0;i<feedback::Count;i++) {
         const auto e=config.controller.scenes[i];
@@ -266,7 +270,7 @@ template<class FS> bool setEffect(unsigned scene,feedback::Effect e) {
     return save<FS>(config);
 }
 // The overlay issues settings IPC synchronously. Read the other sections from
-// disk on every edit so an offline ZL change survives the next recorder edit.
+// disk on every edit so an offline history change survives the next recorder edit.
 template<class FS> bool change(const Preferences *prefs,const bool *names,const bool *logging=nullptr) {
     Config config{};
     if(!load<FS>(config)) return false;

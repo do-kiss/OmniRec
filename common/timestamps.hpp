@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "media_stats.hpp"
 
 // Matroska global SimpleTags. Each slot is either a complete SimpleTag or
 // an equal-sized EBML Void, so closing a part never moves the media payload.
@@ -55,6 +56,11 @@ struct Tags {
         slot(data+Prefix,Start,sizeof(Start)-1,start);
         slot(data+Prefix+StartSize,End,sizeof(End)-1,{});
     }
+    void reserveStats() {
+        static_assert(Total+media::TagSize<256);
+        data[5]+=media::TagSize;
+        data[9]+=media::TagSize;
+    }
     static void finish(unsigned char *p,const Stamp& stop) { slot(p,End,sizeof(End)-1,stop); }
 };
 inline bool valid(const unsigned char *p) {
@@ -76,25 +82,36 @@ struct Metadata {
 };
 // Fixed-size uuid after ftyp. The final two fields are patched on close.
 constexpr char Mp4Id[]="OmniRec-MP4-v001";
-constexpr unsigned Mp4End=28+8+16+32+4+Size;
+constexpr unsigned Mp4BrandSize=32;
+constexpr unsigned Mp4EndInUuid=8+16+32+4+Size;
+constexpr unsigned Mp4End=Mp4BrandSize+Mp4EndInUuid;
+constexpr unsigned SeekBytes=8+4*26, DurationOffset=8+11;
 inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
-    if(n>=166 && !std::memcmp(p,"\0\0\0\034ftypiso6",12)) {
-        if(std::memcmp(p+28,"\0\0\0\166uuid",8) || std::memcmp(p+36,Mp4Id,16) ||
-           (std::memcmp(p+150,"mdat",4) &&
-            (std::memcmp(p+150,"moov",4) || std::memcmp(p+158,"mvhd",4)))) return false;
+    // Resolve the UUID relative to ftyp so earlier iso6 recordings stay readable.
+    if(n>=12 && !std::memcmp(p+4,"ftyp",4)) {
+        const unsigned brandSize=p[3];
+        if(p[0] || p[1] || p[2] ||
+           !((brandSize==Mp4BrandSize && !std::memcmp(p+8,"isom",4)) ||
+             (brandSize==28 && !std::memcmp(p+8,"iso6",4)))) return false;
+        if(n<brandSize+138) return false;
+        const auto uuid=p+brandSize;
+        if(std::memcmp(uuid,"\0\0\0\166uuid",8) ||
+           std::memcmp(uuid+8,Mp4Id,16) ||
+           (std::memcmp(uuid+122,"mdat",4) &&
+            (std::memcmp(uuid+122,"moov",4) || std::memcmp(uuid+130,"mvhd",4)))) return false;
         Metadata m{};
         bool nonzero=false;
         for(unsigned i=0;i<32;i++) {
-            const auto c=p[52+i];
+            const auto c=uuid[24+i];
             if(!(c>='0' && c<='9') && !(c>='a' && c<='f')) return false;
             nonzero|=c!='0';
             m.id[i]=c;
         }
-        for(unsigned i=0;i<4;i++) m.part=(m.part<<8)|p[84+i];
+        for(unsigned i=0;i<4;i++) m.part=(m.part<<8)|uuid[56+i];
         if(!nonzero || !m.part) return false;
-        if(valid(p+88)) std::memcpy(m.start,p+88,Size);
-        if(valid(p+Mp4End)) std::memcpy(m.end,p+Mp4End,Size);
-        for(unsigned i=0;i<8;i++) m.durationMs=(m.durationMs<<8)|p[Mp4End+Size+i];
+        if(valid(uuid+60)) std::memcpy(m.start,uuid+60,Size);
+        if(valid(uuid+Mp4EndInUuid)) std::memcpy(m.end,uuid+Mp4EndInUuid,Size);
+        for(unsigned i=0;i<8;i++) m.durationMs=(m.durationMs<<8)|uuid[Mp4EndInUuid+Size+i];
         if(m.durationMs>UINT32_MAX) return false;
         out=m;
         return true;
@@ -108,17 +125,34 @@ inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
     };
     if(!skip(0x1a45dfa3) || n<12 || std::memcmp(p,"\x18\x53\x80\x67",4)) return false;
     p+=12; n-=12;
+    // Older parts start with Info. Open parts reserve SeekHead with a Void.
+    if(n>=SeekBytes && p[0]==0xec && p[1]==0x80+SeekBytes-2) {
+        p+=SeekBytes; n-=SeekBytes;
+    } else if(n && p[0]==0x11 && !skip(0x114d9b74)) return false;
     const auto info=p;
     constexpr char apps[]="\x4d\x80\x10\x00\x00\x07" "OmniRec" "\x57\x41\x10\x00\x00\x07" "OmniRec";
     if(!skip(0x1549a966) || size_t(p-info)<sizeof(apps)-1+8 ||
-       std::memcmp(p-(sizeof(apps)-1),apps,sizeof(apps)-1) || !skip(0x1654ae6b) || n<Total) return false;
+       std::memcmp(p-(sizeof(apps)-1),apps,sizeof(apps)-1)) return false;
+    const auto infoEnd=p;
+    if(!skip(0x1654ae6b) || n<Total) return false;
     Stamp dummy{}; dummy.posix=1;
     constexpr uint8_t zero[16]{};
     Tags expected(dummy,zero,1);
     Tags::finish(expected.data+Prefix+StartSize,dummy);
+    if(p[5]==Total+media::TagSize-6) expected.reserveStats();
     if(std::memcmp(p,expected.data,Base+IdSize-32) ||
        std::memcmp(p+Base+IdSize,expected.data+Base+IdSize,PartSize-10)) return false;
     Metadata meta{};
+    if(size_t(infoEnd-info)>=DurationOffset+11) {
+        const auto d=info+DurationOffset;
+        if(d[0]==0x44 && d[1]==0x89 && d[2]==0x88) {
+            uint64_t bits=0;
+            for(unsigned i=3;i<11;++i) bits=(bits<<8)|d[i];
+            double ms;
+            std::memcpy(&ms,&bits,sizeof ms);
+            if(ms>0 && ms<=UINT32_MAX) meta.durationMs=uint64_t(ms+0.5);
+        }
+    }
     bool nonzero=false;
     for(unsigned i=0;i<32;++i) {
         const auto c=p[Base+IdSize-32+i];

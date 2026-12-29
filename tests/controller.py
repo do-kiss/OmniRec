@@ -5,12 +5,15 @@ src=Path(__file__).resolve().parents[1]/'sysmodules/sys-omnirec/source'
 text=(src/'recording_output.cpp').read_text()
 overlay=(src.parents[2]/'overlay/source/main.cpp').read_text()
 heartbeat=overlay[overlay.index('static u64 saveStart='):overlay.index('static void drawSave(')]
+input_refresh=overlay[overlay.index('    void settleRequest()'):overlay.index('    void checkVersion()')]
 def excerpt(start,end):
     return text[text.index(start):text.index(end,text.index(start))]
 with tempfile.TemporaryDirectory() as d:
     test=Path(d)/'controller.cpp'
     test.write_text('''
 #include <atomic>
+#include <string>
+#include "features.hpp"
 #include <mutex>
 #include <cassert>
 #include "menu.hpp"
@@ -34,8 +37,19 @@ bool serviceIsActive(void*){return true;}
 int server;
 #define R_FAILED(x) ((x)!=0)
 #define serviceDispatchOut(s,id,value) ((value=menuPacket()),0)
-#define serviceDispatch(s,id) saveShown()
+#define serviceDispatch(s,id) (saveShown(),0)
 '''+heartbeat+'''
+struct Menu {
+    Info info{};
+    u64 next=0,requestUntil=0,noticeUntil=0;
+    bool requestPending=false,online=true,messageError=false,starting=false;
+    std::string message;
+    u64 armGetSystemTick(){return clockMs;}
+    const char* tr(const char* s){return s;}
+    void notice(const char* s){message=s;messageError=true;noticeUntil=clockMs+2500;}
+    bool query(Info& out){out.enabled=true;out.active=pending?2:active.load();return true;}
+'''+input_refresh+'''
+};
 }
 int main(){
     using namespace omnirec;
@@ -179,6 +193,28 @@ int main(){
         assert(!stopUntil && !ui::saveStart && !hudPacket());
         menuAction(3);
     }
+    // Rapid retries must never extend a pending command or a completed save.
+    ui::Menu page;
+    page.requestPending=true;
+    page.requestUntil=clockMs+750;
+    for(int i=0;i<15;++i) {
+        assert(!page.refreshForInput());
+        clockMs+=50;
+    }
+    assert(page.noticeUntil>clockMs && page.refreshForInput() && page.message.empty());
+    ui::saveStart=clockMs;
+    finishScene=5;
+    stopUntil=clockMs+5400;
+    for(int i=0;i<10;++i) {
+        assert(!page.refreshForInput());
+        clockMs+=25;
+    }
+    finishScene=6;
+    assert(page.refreshForInput() && !ui::saveStart && !stopUntil && page.message.empty());
+    active=true;
+    assert(page.refreshForInput() && page.info.active==1);
+    active=false;
+    assert(page.refreshForInput() && !page.info.active);
     menuSave=false; // recording start resets ownership
     menuAction(1);
     clockMs+=2001;

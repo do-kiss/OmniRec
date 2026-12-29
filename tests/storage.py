@@ -284,7 +284,11 @@ int main(){
             assert(i+4<=data.size());
             return uint32_t(data[i])<<24|uint32_t(data[i+1])<<16|uint32_t(data[i+2])<<8|data[i+3];
         };
-        size_t moov=146+word(146);
+        const size_t uuid=word(0);
+        const size_t mdat=uuid+word(uuid);
+        assert(uuid==32 && mdat==150 && !memcmp(data.data()+mdat+4,"mdat",4));
+        const size_t moov=mdat+word(mdat);
+        assert(moov+8<=data.size());
         assert(!memcmp(data.data()+moov+4,"moov",4) && moov+word(moov)==data.size());
         auto table=[&](const char *type,size_t from) {
             auto it=std::search(data.begin()+from,data.end(),type,type+4);

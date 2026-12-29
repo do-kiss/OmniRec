@@ -6,6 +6,17 @@
 #include <iterator>
 using namespace omnirec::history;
 int main(int argc,char** argv) {
+    CatalogRetry retry;
+    retry.schedule(100,true,false);
+    assert(!retry.ready(349) && retry.ready(350));
+    retry.schedule(350,false,false);
+    assert(!retry.due && !retry.attempts);
+    for(int i=0;i<5;++i) retry.schedule(retry.due,true,false);
+    assert(!retry.due);
+    retry.schedule(9000,true,true);
+    assert(retry.ready(24000));
+    retry.schedule(24000,false,false);
+    assert(!retry.due);
     Timeline timeline;
     std::vector<Recording> days(12);
     for(size_t i=0;i<days.size();i++) days[i].started=std::string(i<4?"2026-12-19":i<5?"2026-12-18":"2026-12-17")+"T13:41:00+08:00";
@@ -14,13 +25,23 @@ int main(int argc,char** argv) {
     assert((timeline.groups==std::vector<size_t>{0,4,5}));
     for(int y=0;y<=timeline.limit;++y) {
         timeline.scroll=y;
+        assert(timeline.thumbOffset()>=0 && timeline.thumbOffset()+timeline.thumbHeight()<=Timeline::Track);
         assert(timeline.pinned()==(y<timeline.top[4]-34?0:y<timeline.top[5]-34?4:5));
         assert(timeline.hit(12)==days.size());
         for(size_t i=0;i<days.size();i++) {
+            for(float t:{0.f,.25f,.5f,.75f,1.f}) {
+                const auto card=DeleteHold::card(timeline.y(i),360,t);
+                assert(card.center>=Timeline::Band && card.center<=Timeline::Height);
+                assert(card.width==360-int(342*t) && card.height==78-int(66*t));
+            }
             int py=timeline.y(i)+12;
             if(py>=34 && py<Timeline::Height) assert(timeline.hit(py)==i);
         }
     }
+    timeline.dragThumb(-1);
+    assert(timeline.scroll==0 && timeline.thumbOffset()==0);
+    timeline.dragThumb(Timeline::Track);
+    assert(timeline.scroll==timeline.limit && timeline.thumbOffset()+timeline.thumbHeight()==Timeline::Track);
     days.erase(days.begin()+4);
     timeline.build(days);
     assert((timeline.groups==std::vector<size_t>{0,4}));
@@ -29,7 +50,8 @@ int main(int argc,char** argv) {
         assert(timeline.y(i)>=34 && timeline.y(i)+81<=Timeline::Height);
     }
     timeline.build({});
-    assert(timeline.scroll==0 && timeline.first()==0);
+    timeline.dragThumb(100);
+    assert(timeline.scroll==0 && timeline.first()==0 && timeline.thumbHeight()==Timeline::Track);
     DeleteHold h;
     for(unsigned release:{1u,400u,799u,800u,801u,5100u}) {
         h.begin(100);
@@ -164,6 +186,13 @@ int main(int argc,char** argv) {
     data[at]=0xec;
     assert(!read(data.data(),1536,true,stamp) && read(data.data(),1536,false,stamp));
     puts("Embedded dates, midnight, missing end and truncation OK");
+    Metadata saved{};
+    assert(inspect(data.data(),1536,saved) && saved.durationMs==9000);
+    // Older parts end directly after their last cluster.
+    constexpr unsigned char cues[]={0x1c,0x53,0xbb,0x6b};
+    auto tail=std::find_end(data.begin(),data.end(),cues,cues+4);
+    assert(tail!=data.end());
+    data.erase(tail,data.end());
     assert(data.size()>16384 && lastTime(data.data()+data.size()-16384,16384,16384,ms));
     assert(ms>=8950 && ms<=9050);
     assert(!lastTime(data.data(),data.size()-1,data.size()-1,ms));

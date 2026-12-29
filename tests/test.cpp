@@ -81,6 +81,10 @@ int main(int argc,char **argv) {
             assert(r.waiting && r.opened);
         }
     }
+    if(argc>1 && !strcmp(argv[1],"interrupt")) {
+        assert(r.sink.close()); // Complete clusters only, no finalization.
+        return 0;
+    }
     assert(r.close() && r.sink.count==(split?2:1));
     assert(r.metrics.frames==360 && r.metrics.gapCount==1);
     assert(r.metrics.maxGapUs==3000000u+(full?33333u:16667u));
@@ -88,23 +92,28 @@ int main(int argc,char **argv) {
     for(unsigned i=0;i<r.sink.count;i++) {
         char path[64]; snprintf(path,sizeof path,r.mp4?"%u.mp4":"%u.mkv",i);
         auto fp=fopen(path,"rb"); assert(fp);
-        if(r.mp4) {
-            assert(fread(bytes,1,1536,fp)==1536);
-            fclose(fp);
-            omnirec::dates::Metadata m{};
-            assert(omnirec::dates::inspect(bytes,1536,m) && m.part==i+1);
-            assert(!strncmp(m.id,"ab00",4) && m.start[0] && m.end[0]);
-            total+=m.durationMs;
-            bytes[36]^=1;
-            assert(!omnirec::dates::inspect(bytes,1536,m));
-            continue;
-        }
-        assert(!fseek(fp,-16384,SEEK_END));
-        assert(fread(bytes,1,16384,fp)==16384);
+        assert(fread(bytes,1,1536,fp)==1536);
         fclose(fp);
-        uint64_t ms=0;
-        assert(omnirec::history::lastTime(bytes,16384,16384,ms));
-        total+=ms;
+        omnirec::dates::Metadata m{};
+        assert(omnirec::dates::inspect(bytes,1536,m) && m.part==i+1);
+        assert(!strncmp(m.id,"ab00",4) && m.start[0] && m.end[0]);
+        assert(m.durationMs>0);
+        total+=m.durationMs;
+        if(r.mp4) {
+            using namespace omnirec::dates;
+            Metadata prior{};
+            assert(!inspect(bytes,Mp4BrandSize+137,prior));
+            assert(inspect(bytes,Mp4BrandSize+138,prior));
+            // Header layout of a previously recorded iso6 part.
+            unsigned char legacy[166]={};
+            memcpy(legacy,"\0\0\0\034ftypiso6\0\0\0\1iso6isommp41",28);
+            memcpy(legacy+28,bytes+Mp4BrandSize,138);
+            assert(inspect(legacy,sizeof legacy,prior));
+            assert(prior.part==m.part && prior.durationMs==m.durationMs);
+            assert(!strcmp(prior.id,m.id) && !strcmp(prior.start,m.start) && !strcmp(prior.end,m.end));
+        }
+        bytes[r.mp4?omnirec::dates::Mp4BrandSize+8:0]^=1;
+        assert(!omnirec::dates::inspect(bytes,1536,m));
     }
     assert(total==r.totalMediaMs && r.ended.posix==1797613200+r.sink.count);
     nxrec::Unit u;

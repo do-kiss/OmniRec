@@ -6,13 +6,14 @@ src=root/'overlay/source'
 main=(src/'main.cpp').read_text()
 ui=(src/'history_ui.hpp').read_text()
 gate=main[main.index('constexpr u64 Core='):main.index('#include "history_ui.hpp"')]
-confirm=ui[ui.index('    void confirm()'):ui.index('    struct Body')]
+confirm=ui[ui.index('    void prepareFlight()'):ui.index('    struct Body')]
 with tempfile.TemporaryDirectory() as temp:
     path=Path(temp)
     test=path/'offline.cpp'
     test.write_text(r'''
 #include "history.hpp"
 #include <cassert>
+#include <utility>
 #include <fstream>
 #include <filesystem>
 namespace hist=omnirec::history;
@@ -37,12 +38,18 @@ u64 ms(){return 1000;}
 bool loadCatalog(hist::Catalog& out) {
     for(auto name:{"part1.mkv","part2.mkv"}) if(fs::exists(name))
         out.files.push_back({name,fs::file_size(name),unsigned(name[4]-'0'),"01000000000000000000000000000000","",""});
+    for(auto name:{"b.mkv","c.mkv"}) if(fs::exists(name))
+        out.files.push_back({name,fs::file_size(name),1,std::string(name[0]=='b'?"02":"03")+std::string(30,'0'),"",""});
+    for(auto& f:out.files) out.bytes+=f.bytes;
     out.finish();
     return true;
 }
 '''+gate+'''
 struct History {
-    int selected=0,erased=0,collapsed=0,scrollBack=0,scrollStart=0;
+    size_t selected=0,scrollStart=0;
+    hist::Selection marks;
+    std::vector<size_t> flights;
+    std::vector<int> offsets;
     static constexpr int Row=Timeline::Row,Band=Timeline::Band;
     Timeline timeline;
     hist::Catalog catalog;
@@ -51,7 +58,7 @@ struct History {
     bool error=false;
     void alert(const char*,bool e=true){error=e;}
     void clamp(){}
-    void reload(){catalog={};loadCatalog(catalog);timeline.build(catalog.entries);}
+    void reload(){marks.clear();catalog={};loadCatalog(catalog);timeline.build(catalog.entries);}
 '''+confirm+'''
 };
 int main(){
@@ -94,6 +101,53 @@ int main(){
     current<<"still writing";
     current.close();
     assert(fs::file_size("current.mkv")==23);
+    std::ofstream("part1.mkv")<<"a";
+    std::ofstream("part2.mkv")<<"a";
+    std::ofstream("b.mkv")<<"b";
+    std::ofstream("c.mkv")<<"c";
+    h.reload();
+    h.selected=1;
+    auto& rows=h.catalog.entries;
+    auto& m=h.marks;
+    m.paint(0,rows,true); m.paint(1,rows,false); m.paint(0,rows,false);
+    assert(m.count==2 && m.files==3);
+    m.paint(1,rows,true); m.paint(0,rows,false);
+    assert(!m.count && !m.files);
+    m.toggleAll({});
+    assert(!m.all(0));
+    m.paint(1,rows,true);
+    m.toggleAll(rows);
+    assert(m.all(3) && m.files==4);
+    m.toggleAll(rows);
+    assert(!m.count && !m.files && !m.marked(1));
+    auto select=[&]{
+        m.paint(0,rows,true); m.paint(2,rows,true);
+        h.prepareFlight();
+        assert(h.flights==std::vector<size_t>({0,2}) && m.files==3);
+    };
+    select();
+    writer=3;
+    blocked();
+    assert(fs::exists("c.mkv"));
+    active=busy=false;
+    std::ofstream("c.mkv")<<"changed";
+    blocked();
+    select();
+    h.error=false;h.confirm();
+    assert(!h.error && !m.count && rows.size()==1 && h.catalog.bytes==1);
+    assert(!fs::exists("part1.mkv") && !fs::exists("part2.mkv") && !fs::exists("c.mkv"));
+    assert(fs::exists("b.mkv") && h.selected==0 && h.offsets[0]==Timeline::Row);
+    rows.resize(1000);
+    h.timeline.build(rows);
+    h.timeline.scroll=500*Timeline::Row;
+    m.toggleAll(rows);
+    h.prepareFlight();
+    assert(h.flights==std::vector<size_t>({499,500,501,502,503,504,505}));
+    assert(m.all(1000));
+    m.paint(499,rows,true); m.paint(505,rows,true);
+    h.prepareFlight();
+    assert(h.flights.front()==498 && h.flights.back()==506 && m.count==998 && !m.all(1000));
+
 }
 ''')
     subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,'-I',root/'sysmodules/sys-omnirec/source',test,'-o',path/'offline'],check=True)

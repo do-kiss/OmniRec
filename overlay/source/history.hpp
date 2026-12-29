@@ -28,7 +28,46 @@ struct Recording {
     std::string day() const { return started.empty()?"Unknown":started.substr(0,10); }
     std::string time() const { return started.empty()?"Unknown":started.substr(11,8); }
 };
+struct Selection {
+    std::vector<uint8_t> flags;
+    size_t count=0,files=0;
+    bool adding=false;
+    void clear() { flags.clear(); count=files=0; adding=false; }
+    bool all(size_t total) const { return count && count==total; }
+    void toggleAll(const std::vector<Recording>& entries) {
+        if(entries.empty() || all(entries.size())) { clear(); return; }
+        flags.assign(entries.size(),1);
+        count=entries.size();
+        files=0;
+        for(const auto& entry:entries) files+=entry.parts.size();
+    }
+    bool marked(size_t i) const { return i<flags.size() && flags[i]; }
+    bool target(size_t i,size_t focus) const { return count?marked(i):i==focus; }
+    void paint(size_t i,const std::vector<Recording>& entries,bool start) {
+        if(i>=entries.size()) return;
+        if(start) adding=!marked(i);
+        if(marked(i)==adding) return;
+        if(flags.empty()) flags.resize(entries.size());
+        flags[i]=adding;
+        if(adding) { ++count; files+=entries[i].parts.size(); }
+        else { --count; files-=entries[i].parts.size(); }
+    }
+};
+// Retry transient SD errors without continuously rescanning a genuinely empty folder.
+struct CatalogRetry {
+    uint64_t due=0;
+    unsigned attempts=0;
+    void schedule(uint64_t now,bool empty,bool incomplete) {
+        static constexpr unsigned delays[]={250,750,2000,5000};
+        due=0;
+        if(!empty && !incomplete) { attempts=0; return; }
+        if(attempts<4) due=now+delays[attempts++];
+        else if(incomplete) due=now+15000;
+    }
+    bool ready(uint64_t now) const { return due && now>=due; }
+};
 struct Catalog {
+    bool incomplete=false;
     std::vector<Recording> entries;
     std::vector<Part> files;
     uint64_t bytes=0;
@@ -108,6 +147,15 @@ struct Timeline {
             [this](int y,size_t i){return y<top[i]-Band;});
         return it==groups.begin()?0:*--it;
     }
+    static constexpr int Track=Height-Band;
+    int thumbHeight() const { return std::max(30,Track*Track/(Track+limit)); }
+    int thumbOffset() const {
+        return limit?int(int64_t(scroll)*(Track-thumbHeight())/limit):0;
+    }
+    void dragThumb(int top) {
+        const int travel=Track-thumbHeight();
+        if(travel) scroll=int(int64_t(std::clamp(top,0,travel))*limit/travel);
+    }
     int y(size_t i) const { return top[i]-scroll; }
     bool header(size_t i) const { return !i || top[i]-top[i-1]>Row; }
     size_t first() const {
@@ -154,6 +202,13 @@ struct DeleteHold {
     float origin=0;
     static constexpr unsigned travel=800,back=420,burst=540;
     static float ease(float t) { return t<=0?0:t>=1?1:t*t*(3-2*t); }
+    struct Card { int center,width,height; };
+    static Card card(int rowTop,int width,float t) {
+        constexpr int height=Timeline::Row-3;
+        // Only the origin is bounded by the viewport. All cards share the same scale.
+        return {std::clamp(rowTop+height/2,Timeline::Band,Timeline::Height),
+                width-int((width-18)*t),height-int((height-12)*t)};
+    }
     float progress(uint64_t now) const {
         if(phase==Idle) return 0;
         if(phase==Returning) return origin*(1-ease(float(now-since)/back));

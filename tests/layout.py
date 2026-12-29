@@ -75,7 +75,7 @@ def measure(s,sz):return width(path,s.decode(),sz)
 def test(room,a,l,b=0,r=None,p=None):
     global count,scaled,limited
     assert room>0
-    flags=check(measure,room,a,b,l.encode(),r and r.encode(),p and p.encode())
+    flags=check(measure,room,a,b,l.encode(),r.encode() if r is not None else None,p and p.encode())
     count+=1
     scaled+=flags&1
     if flags&2:
@@ -89,29 +89,43 @@ for f in sorted((root/'lang').glob('*.json')):
     u=json.loads((languages/f.name).read_text())
     for k,v in d.items(): test(331,19,v.replace('{n}','9999'),17)
     test(331,18,'OmniRec-Start-20261218-153025-End-20261218-153444-001.mkv',18)
+    assert d['Controls   Auto-start'].startswith(d['Controls']+'  ')
+    for heading in ('Recording  Hold ','Controls','Controls   Auto-start'):
+        test(372-24,16,d[heading],16)
+    for state in ('Locked','Toggle'):
+        title=d['Controls   Auto-start']+' '+d[state]
+        test(348,16,title,16)
     def setting(key,value):
         # 372 px item, 66 px value slot padding, 16 px reclaimed by AutoRow.
         room=372-66+16-measure(value.encode(),20)
         assert measure(value.encode(),20)<=200, (code,key,value)
         test(room,23,d[key],18)
-    for key in ('Recording settings','Visuals and haptics'):
+    for key in ('Settings','Visuals and haptics'):
         setting(key,'\uE14A')
-    for label,choices in [('Record shortcut',['Capture button','Off']),('Recording settings',['After recording']),
+    for label,choices in [('Record shortcut',['Capture button','Off']),('Settings',['After recording']),
                           ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
                           ('Save replay with Capture',['Disabled','Double tap','Triple tap'])]:
         for v in choices: setting(label,d[v])
     combo='+++'
     setting('Record shortcut',combo)
-    setting('Start recording',d['Enable module'])
+    for label in ('Enable module','Starting'):
+        test(372-66+16-28-measure(d[label].encode(),20),23,d['Start recording'],12)
     for action in ('Start recording','Stop and save','Record now'):
-        setting(action,d['Capture button'])
-        setting(action,combo)
+        test(372-38-28,23,d[action],20,d['No shortcut'])
+        for key in (d['Capture'],'+','++',combo):
+            for seconds in ('0.5','1','1.5','2','2.5','3'):
+                test(372-38-28,23,d[action],20,key+' · '+d['{n} s'].replace('{n}',seconds))
     setting('Recording visibility','5 / 6')
     for k in ('Other overlays','Recorded badge','Volume bar','Quick settings','Power menu'):
         for option in ('On','Off'): setting(k,d[option])
     setting('Max resolution','1080p')
     setting('Max frame rate','60 FPS')
+    for container in ('MKV','MP4'):
+        for audio in ('PCM',d['No audio']):
+            test(331,18,d['Media format'],19,container+' · '+audio)
+    for suffix in ('',' · '+d['Estimating…'],' · 123:45:59'):
+        test(331,18,d['Free space'],19,'1999.99 GiB'+suffix)
     setting('File format','.mp4')
     for mode in ('Disabled','Double tap','Triple tap'):
         test(331,23,d['Save replay with Capture'],20,d[mode])
@@ -125,13 +139,19 @@ for f in sorted((root/'lang').glob('*.json')):
     test(331,19,d['Module v{n} · Version mismatch'].replace('{n}',version))
     test(278,19,d['Used: {n}'].replace('{n}','1999.99 GiB'))
     test(331,19,d['Video length'],23,d['Unreadable'])
+    for label,value in [('Video','MP4 · H.264 Baseline'),('Audio','PCM 16-bit'),
+                        ('Resolution','1920 × 1080'),('Resolution',d['Mixed']),
+                        ('Frames','12345678'),('Average FPS','59.95 FPS'),
+                        ('Overall bitrate','100.00 Mbps'),('Video bitrate','100.00 Mbps'),
+                        ('Sample rate','48 kHz · '+d['Stereo']),('Audio bitrate','1536 kbps'),
+                        ('Start time','2026-12-29  23:59:59'),('End time','2026-12-30  00:00:00')]:
+        test(340,18,d[label],20 if label in ('Video','Audio') else 18,value)
     for v in ('Filename','Duration'):
         test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d[v])
     test(278,19,d['Folder: {n}'].replace('{n}','sdmc:/OmniRec/'))
-    for a in (u['OK'],d['Locked'],d['Toggle']):
-        test(388,23,'  '+u['BACK'],23,'  '+a,'  '+d['Recordings'])
-    for k in ('Filename','Duration'):
-        test(388,23,'  '+d[k],23,'  '+u['OK'],'  '+d['Home'])
+    test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d['Recordings'])
+    for right in ('Size','Duration'):
+        test(388,23,'  '+d['Multi-select'],23,'  '+d[right],'  '+d['Details'])
     for state in ('On','Off'): test(278,20,d['Runtime log'],20,d[state])
     test(280-measure(b'400 ms',16),16,d['Tap interval'])
     test(350,15,d['Longer intervals delay screenshots'])
@@ -189,9 +209,13 @@ for f in sorted((root/'lang').glob('*.json')):
     for k in ('Split','Copy'):
         badge=max(46,min(90,measure(d[k].encode(),15))+14)
         for end in (d['Unknown'],'23:59:59'):
-            test(331-badge-10,17,'23:59:59 – '+end,19,'1999.99 GiB')
+            for inset in (0,26):
+                for value in ('1999.99 GiB','123:59:59',d['Reading…'],d['Unreadable']):
+                    test(331-badge-10-inset,17,'23:59:59 – '+end,19,value)
     for k in d:
-        if '' in k:test(331,16,'9999/9999 · '+d['Files: {n}'].replace('{n}','999'),17,d[k])
+        if '' in k:
+            test(331,16,'9999/9999',17,d[k])
+    test(278,19,d['Count: {n}'].replace('{n}','9999'),19,d['Selected: {n}'].replace('{n}','9999'))
     for v in ('On','Off'):
         room=372-66-measure((''+d[v]).encode(),20)+20
         label=d['sys-module']+''+version

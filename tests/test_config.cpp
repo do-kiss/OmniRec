@@ -20,6 +20,7 @@ int main() {
         raw=withNaming(raw,(i%12)|((i/12%2)*names::NoPrefix));
         Config input{{raw,(i/6)%101,bool(i%3),uint8_t(i%3),uint8_t(i%31)},bool(i%2)},out{};
         input.logging=bool(i%3);
+        input.rightTime=i&2;
         input.recording.layers=i&AllLayers;
         const auto scene=i%feedback::Count;
         auto& e=input.controller.scenes[scene];
@@ -38,6 +39,7 @@ int main() {
         assert(input.recording.mp4==out.recording.mp4 && input.recording.layers==out.recording.layers);
         assert(input.recording.replay==out.recording.replay);
         assert(input.recording.gapStep==out.recording.gapStep);
+        assert(input.rightTime==out.rightTime);
         assert(input.showNames==out.showNames && input.logging==out.logging);
     }
     // Fresh SD install: the language directory exists but there is no INI.
@@ -52,8 +54,8 @@ int main() {
     }
     const auto bytes=OverlayFile::read(file,buffer,sizeof buffer);
     assert(View(buffer,bytes).find("countdown = off,70,off,once,10,3\n")!=View::npos);
-    bool mode=true;
-    assert(loadHistory(mode) && !mode);
+    bool mode=false,rightTime=true;
+    assert(loadHistory(mode,rightTime) && mode && !rightTime);
     Config disk{};
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==Default &&
            disk.recording.countdownAlpha==DefaultCountdownAlpha);
@@ -85,11 +87,11 @@ int main() {
     assert(change<OverlayFile>(nullptr,nullptr,&enabled));
     Preferences previous{withMode(Default|4|8,5),88};
     assert(change<OverlayFile>(&previous,nullptr));
-    assert(saveHistory(true) && loadHistory(mode) && mode);
+    assert(saveHistory(true,true) && loadHistory(mode,rightTime) && mode);
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==previous.config && disk.recording.countdownAlpha==88);
     previous.config=withNaming(previous.config,139);
     assert(change<OverlayFile>(&previous,nullptr));
-    assert(loadHistory(mode) && mode);
+    assert(loadHistory(mode,rightTime) && mode);
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==previous.config);
     assert(disk.recording.replay==1 && gapMs(disk.recording.gapStep)==180);
     assert(saveRecording(tapGapRequest(previous.config,30)));
@@ -102,7 +104,7 @@ int main() {
     assert(!disk.recording.mp4 && saveRecording(formatRequest(previous.config,true)));
     assert(saveRecording(updateRequest(withCountdown(Default,5),42)));
     assert(saveRecording(withCountdown(Default,1)));
-    assert(readConfig<OverlayFile>(disk) && disk.showNames && disk.logging && disk.recording.countdownAlpha==42 &&
+    assert(readConfig<OverlayFile>(disk) && disk.showNames && disk.rightTime && disk.logging && disk.recording.countdownAlpha==42 &&
            countdown(disk.recording.config)==1 && disk.recording.mp4 && disk.recording.replay==2 && disk.recording.gapStep==30 && disk.recording.layers==(AllLayers^layerBit(VideoLayer::Overlays)));
     assert(saveRecording(formatRequest(disk.recording.config,false)));
     assert(readConfig<OverlayFile>(disk) && !disk.recording.mp4 && disk.recording.countdownAlpha==42);
@@ -110,18 +112,18 @@ int main() {
     assert(disk.controller.scenes[feedback::Start].pack()==expected.pack());
     assert(!saveRecording(updateRequest(Default,101)));
     fs::rename(file,backup);
-    assert(loadHistory(mode) && mode);
+    assert(loadHistory(mode,rightTime) && mode);
     mode=false;
     assert(!change<FailRename>(nullptr,&mode));
-    assert(loadHistory(mode) && mode);
-    assert(saveHistory(false) && loadHistory(mode) && !mode);
+    assert(loadHistory(mode,rightTime) && mode);
+    assert(saveHistory(false,false) && loadHistory(mode,rightTime) && !mode);
     assert(!fs::exists(backup) && !fs::exists(temp));
     assert(!fs::exists(OMNI_CONFIG_DIR "/overlay.ini") && !fs::exists(OMNI_CONFIG_DIR "/recording.ini"));
     std::ofstream(file)<<"[history]\nsecond_line = invalid\n";
-    assert(!saveHistory(true));
+    assert(!saveHistory(true,true));
     fs::remove(file);
-    assert(loadHistory(mode) && !mode);
+    assert(loadHistory(mode,rightTime) && mode && !rightTime);
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==Default);
     assert(!fs::exists(ROOT));
-    puts("Single INI: 24000 round trips, clean defaults, offline ZL, settings isolation and interrupted commits OK");
+    puts("Single INI: 24000 round trips, clean defaults, offline L/R, settings isolation and interrupted commits OK");
 }

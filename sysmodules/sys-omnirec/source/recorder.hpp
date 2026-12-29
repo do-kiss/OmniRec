@@ -3,6 +3,7 @@
 #include "mp4.hpp"
 #include "timestamps.hpp"
 #include <algorithm>
+#include <new>
 
 // Sink supplies open(), append(), close(), position() and status().
 #define MKV_OUTPUT Sink
@@ -14,14 +15,16 @@ namespace nxrec {
 struct Recorder {
     Sink sink{};
     uint8_t recordingId[16]{};
-    uint32_t partIndex{};
+    uint32_t partIndex{},partFrames{},videoBytes{};
     uint64_t endSlot{},totalMediaMs{},tailMs{};
     omnirec::dates::Stamp ended{};
     Header pending{};
     uint64_t origin{}, last{}, samples{};
     uint32_t width{},height{},sequence{},rate{60};
     bool opened{}, audio{}, saved{}, waiting{};
-    Mp4Writer mux{};
+    // Only one container is active per part. Both writers own plain storage.
+    static_assert(sizeof(MkvIndex)<=sizeof(Mp4Writer));
+    union { Mp4Writer mux{}; MkvIndex mkv; };
     bool mp4{};
     bool soundEnabled{true};
     uint64_t lastPCM{};
@@ -79,8 +82,9 @@ struct Recorder {
         // clusters ordered and express earlier PTS via the signed block offset.
         clusterTime=std::max(clusterTime,pts);
         if(clusterTime-pts>32767) return false;
+        if(video && key) mkv.key(pts,sink.position());
         if(!mkv_block_at(&sink,video,key,clusterTime,-int(clusterTime-pts),p,n)) return false;
-        tailMs=uint64_t(clusterTime)+(video?0:n/192);
+        if(video) { ++partFrames; videoBytes+=n+4; }
         return true;
     }
     uint64_t clockSamples(uint64_t us) const {
@@ -116,9 +120,15 @@ struct Recorder {
         const bool padded=silenceUntil(clockSamples(last)+48000/rate,last);
         bool patched=true;
         if(padded && mp4) patched=mux.finish(sink,stopTime,tailMs,width,height,sps,ns,pps,np);
-        else if(padded && stopTime.posix && endSlot) {
-            unsigned char tag[omnirec::dates::EndSize];
+        else if(padded) {
+            tailMs=std::max((last-origin+1000000/rate+500)/1000,(samples+24)/48);
+            patched=mkv.finish(&sink,tailMs);
+        }
+        if(padded && patched && !mp4 && endSlot) {
+            unsigned char tag[omnirec::dates::EndSize+omnirec::media::TagSize]{};
             omnirec::dates::Tags::finish(tag,stopTime);
+            omnirec::media::writeTag(tag+omnirec::dates::EndSize,
+                {partFrames,videoBytes,uint32_t(samples*4),last-origin+1000000/rate,width,height,sps[1],rate});
             patched=sink.patchEnd(endSlot,tag,sizeof tag);
         }
         if(!sink.close() || !padded || !patched) return false;
@@ -193,12 +203,19 @@ struct Recorder {
             tailMs=endSlot=0;
             ++partIndex;
             if(mp4) {
+                ::new (&mux) Mp4Writer;
                 if(!mux.start(sink,soundEnabled,recordingId,partIndex)) return false;
             } else {
-                if(!mkv_start_ex(&sink,width,height,rate)) return false;
-                const omnirec::dates::Tags tags(sink.startTime,recordingId,partIndex);
+                ::new (&mkv) MkvIndex;
+                partFrames=videoBytes=0;
+                if(!mkv_start_ex(&sink,width,height,rate,mkv,soundEnabled)) return false;
+                omnirec::dates::Tags tags(sink.startTime,recordingId,partIndex);
+                tags.reserveStats();
                 if(!sink.append(tags.data,sizeof tags.data)) return false;
                 endSlot=sink.position()-omnirec::dates::EndSize;
+                // A valid Void until the end time and stats are patched together.
+                const uint8_t slot[omnirec::media::TagSize]={0xec,0x80+omnirec::media::TagSize-2};
+                if(!sink.append(slot,sizeof slot)) return false;
             }
             sink.status("Recording · Video");
         } else if(waiting || h.seq<=sequence) {

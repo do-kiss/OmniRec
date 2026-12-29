@@ -71,6 +71,7 @@ class Mp4Writer {
     uint8_t buf[2048]{};
     unsigned pos{},extra{},mdat{},frames{},chunks{},lastChunk{},run{},delta{},lastStep{};
     uint64_t lastTick{},samples{};
+    uint32_t videoBytes{};
     bool withAudio{};
     void bytes(const void *data,unsigned n) {
         if(pos+n<=sizeof buf) std::memcpy(buf+pos,data,n);
@@ -127,7 +128,7 @@ class Mp4Writer {
         u32(1); end(url,before); end(dref,before); end(dinf,before);
         const unsigned stbl=box("stbl"), stsd=box("stsd");
         u32(0); u32(1);
-        const unsigned entry=box(video?"avc1":"ipcm");
+        const unsigned entry=box(video?"avc1":"sowt");
         zero(6); u16(1);
         if(video) {
             zero(16); u16(w); u16(h); u32(72<<16); u32(72<<16); u32(0);
@@ -137,10 +138,9 @@ class Mp4Writer {
             u8(1); u16(np); bytes(pps,np); end(avcc,before);
         } else {
             zero(8); u16(2); u16(16); zero(4); u32(48000u<<16);
-            const unsigned channels=box("chnl");
-            u32(0); u8(1); u8(2); zero(8); end(channels,before);
-            const unsigned pcm=box("pcmC");
-            u32(0); u8(1); u8(16); end(pcm,before);
+            // QuickTime signed little-endian PCM with an explicit stereo layout.
+            const unsigned channels=box("chan");
+            u32(0); u32((101u<<16)|2); zero(8); end(channels,before);
         }
         end(entry,before); end(stsd,before);
         if(video) {
@@ -174,10 +174,10 @@ public:
         timing.reset(); sizes.reset(); keys.reset(); videoOffsets.reset();
         audioOffsets.reset(); audioChunks.reset();
         pos=extra=frames=chunks=lastChunk=run=delta=lastStep=0;
-        lastTick=samples=0;
+        lastTick=samples=videoBytes=0;
         withAudio=audio;
         const unsigned brand=box("ftyp");
-        bytes("iso6",4); u32(1); bytes("iso6isommp41",12); end(brand);
+        bytes("isom",4); u32(512); bytes("isomiso2avc1mp41",16); end(brand);
         const unsigned uuid=box("uuid");
         char hex[32]; idHex(hex,id);
         bytes(Mp4Id,16); bytes(hex,32); u32(part); bytes(sink.startTime.iso,Size);
@@ -201,6 +201,7 @@ public:
             if(frames && !duration(sink,tick-lastTick)) return false;
             lastTick=tick; lastStep=90000/rate;
             ++frames;
+            videoBytes+=n+4;
             return sizes.add(sink,n+4) && videoOffsets.add(sink,at) && (!key || keys.add(sink,frames));
         }
         if(!withAudio || time!=samples || n%4 || samples+n/4>UINT32_MAX) return false;
@@ -227,6 +228,13 @@ public:
         times(created,1000,std::max<uint64_t>(videoMs,(samples+47)/48));
         u32(65536); u16(256); zero(10); matrix(); zero(24);
         u32(samples?3:2); end(mvhd);
+        // A fixed-size child after mvhd allows details to read the counters in one seek.
+        const unsigned stats=box("uuid");
+        bytes(omnirec::media::BoxId,16);
+        const omnirec::media::Packed packed({frames,videoBytes,uint32_t(samples*4),
+            ((lastTick+lastStep)*100+4)/9,w,h,sps[1],90000/lastStep});
+        bytes(packed.data,sizeof packed.data);
+        end(stats);
         track(true,created,w,h,sps,ns,pps,np);
         if(samples) track(false,created,w,h,sps,ns,pps,np);
         end(moov);

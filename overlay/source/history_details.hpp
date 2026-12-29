@@ -57,18 +57,70 @@ class RecordDetails : public tsl::Gui {
     hist::Recording& entry;
     u64 errorSince=0;
     DurationScan scan;
+    struct Input {
+        FsFile handle{};
+        bool opened=false;
+        void close() { if(opened) fsFileClose(&handle); opened=false; }
+        ~Input() { close(); }
+        bool read(uint64_t at,uint8_t *buf,size_t n) {
+            u64 got=0;
+            return R_SUCCEEDED(fsFileRead(&handle,at,buf,n,FsReadOption_None,&got)) && got==n;
+        }
+    } file;
+    std::unique_ptr<omnirec::media::Reader> reader;
+    omnirec::media::Summary summary{};
+    bool failed=false;
+    bool complete() const { return summary.parts==entry.parts.size(); }
+    void inspectPart() {
+        if(failed || complete()) return;
+        const auto& part=entry.parts[summary.parts];
+        if(!reader) reader=std::make_unique<omnirec::media::Reader>();
+        if(!file.opened) {
+            auto fs=fsdevGetDeviceFileSystem("sdmc");
+            if(!fs || R_FAILED(fsFsOpenFile(fs,recordPath(part.name).c_str(),FsOpenMode_Read,&file.handle))) {
+                failed=true;
+                reader.reset();
+                return;
+            }
+            file.opened=true;
+            reader->reset();
+        }
+        // Limit legacy reads to a small slice of each UI frame, even on slow cards.
+        const auto until=armGetSystemTick()+armNsToTicks(2000000);
+        for(unsigned i=0;i<32;++i) {
+            if(!reader->step(file,part)) failed=true;
+            if(failed || reader->done()) {
+                if(!failed) summary.add(reader->info,reader->isMp4);
+                file.close();
+                if(failed || complete()) reader.reset();
+                break;
+            }
+            if(armGetSystemTick()>=until) break;
+        }
+    }
+    static std::string decimal(double n,const char* unit) {
+        char value[48];
+        snprintf(value,sizeof value,"%.2f %s",n,unit);
+        return value;
+    }
     void draw(Renderer *r,int x,int y,int w) {
         using namespace tsl::style::color;
-        int baseline=y+34;
+        const bool audio=complete() && summary.audioParts;
+        const int spacing=audio?25:31;
+        int baseline=y+27;
         auto line=[&](const char *label,const std::string& value,bool highlight=false) {
-
-            const auto pair=layout::row(r,label,value,w-32,19,highlight?23:19);
+            const auto pair=layout::row(r,label,value,w-32,18,highlight?20:18);
             paintLine(r,pair.left,x+16,baseline,Renderer::a(ColorDescription));
             const bool error=value==tr("Unreadable");
             if(error && !errorSince) errorSince=uiTime();
             paintLine(r,pair.right,x+w-16-pair.right.width+(error?shake(uiTime()-errorSince):0),baseline,
                       Renderer::a(error?errorInk():highlight?ColorHighlight:ColorText));
-            baseline+=47;
+            baseline+=spacing;
+        };
+        auto section=[&](const char* title,const std::string& value) {
+            r->drawRect(x+16,baseline-spacing+14,w-32,1,Renderer::a(tsl::headerSeparatorColor));
+            baseline+=12;
+            line(title,value,true);
         };
         auto display=[](const std::string& stamp) {
             return stamp.empty()?std::string(tr("Unknown")):stamp.substr(0,10)+"  "+stamp.substr(11,8);
@@ -78,6 +130,32 @@ class RecordDetails : public tsl::Gui {
         line(tr("Start time"),display(entry.started));
         line(tr("End time"),display(entry.ended));
         if(entry.parts.size()>1) line(tr("Parts"),std::to_string(entry.parts.size()));
+        if(!complete()) {
+            if(failed) section(tr("Video"),tr("Unreadable"));
+            else {
+                const unsigned progress=(summary.parts*100ULL+(reader?reader->progress():0))/entry.parts.size();
+                section(tr("Video"),std::string(tr("Reading…"))+" "+std::to_string(progress)+"%");
+            }
+            return;
+        }
+        const auto& s=summary;
+        const char* profile=s.mixedProfile?"":s.profile==100?" High":s.profile==77?" Main":
+                            s.profile==66?" Baseline":"";
+        line(tr("Overall bitrate"),decimal(entry.bytes*8.0/s.mediaUs,"Mbps"));
+        section(tr("Video"),std::string(s.mixedFormat?tr("Mixed"):s.mp4?"MP4":"MKV")+" · H.264"+profile);
+        line(tr("Resolution"),s.mixedResolution?tr("Mixed"):std::to_string(s.width)+" × "+std::to_string(s.height));
+        line(tr("Frames"),std::to_string(s.frames));
+        line(tr("Average FPS"),decimal(s.fps(),"FPS"));
+        line(tr("Video bitrate"),decimal(s.mbps(),"Mbps"));
+        if(audio) {
+            section(tr("Audio"),s.mixedAudio || s.audioParts!=s.parts?tr("Mixed"):
+                    "PCM "+std::to_string(s.bits)+"-bit");
+            if(!s.mixedAudio) {
+                const auto hz=s.hz%1000?std::to_string(s.hz)+" Hz":std::to_string(s.hz/1000)+" kHz";
+                line(tr("Sample rate"),hz+" · "+(s.channels==2?tr("Stereo"):std::to_string(s.channels)+" ch"));
+                line(tr("Audio bitrate"),std::to_string(uint64_t(s.hz)*s.bits*s.channels/1000)+" kbps");
+            }
+        }
     }
 public:
     explicit RecordDetails(hist::Recording& rec):entry(rec) {}
@@ -85,12 +163,12 @@ public:
         auto frame=new Frame(tr("Video details"),entry.duplicate?tr("Duplicate part · Listed separately"):"");
         auto list=new List();
         const bool multi=entry.parts.size()>1;
-        list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),multi?244:197);
+        list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),multi?392:365);
         list->addItem(new Heading(multi?tr("Segment files"):tr("Filename")));
-        // ListItem reserves the value column and clips its focused marquee.
-        for(const auto& f:entry.parts) list->addItem(new AutoRow<Item,true>(f.name,multi?sizeText(f.bytes):""));
+        for(const auto& f:entry.parts)
+            list->addItem(new AutoRow<tsl::elm::MiniListItem,true>(f.name,multi?sizeText(f.bytes):""));
         frame->setContent(list);
         return frame;
     }
-    void update() override { scan.step(entry); }
+    void update() override { scan.step(entry); inspectPart(); }
 };
