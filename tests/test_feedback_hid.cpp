@@ -26,7 +26,7 @@ static constexpr float mockLimit=0.4f;
 static unsigned reads=0;
 static bool allowed=true,rejectStop=false;
 static int sends=0,individual=0;
-enum { HidNpadStyleTag_NpadFullKey=1,HidNpadStyleTag_NpadJoyDual=4,HidNpadStyleTag_NpadJoyLeft=8,
+enum { HidNpadStyleTag_NpadFullKey=1,HidNpadStyleTag_NpadJoyDual=4,HidNpadStyleTag_NpadJoyRight=16,HidNpadStyleTag_NpadJoyLeft=8,
        HidDeviceType_JoyLeft2=2,HidDeviceType_JoyLeft4=4,HidDeviceType_FullKey3=3,HidDeviceType_FullKey6=6,
        HidDeviceType_FullKey13=13,HidDeviceType_FullKey15=15,HidNpadInterfaceType_Rail=2,HidNpadInterfaceType_Unknown4=4,HidDeviceType_DebugPad=17 };
 struct PadState {uint64_t mask;};
@@ -39,9 +39,11 @@ uint64_t padGetButtons(PadState *pad){
     return pad->mask==128?1:0;
 }
 static int styles[33]{},motorId=-1,lightId=-1,queries=0;
+static unsigned firmwareQueries=0;
 static unsigned proId=1;
 static bool lite=false,needsUpdate=false,probeFails=false,rejectLight=false;
 int hidsysIsFirmwareUpdateNeededForNotification(HidsysUniquePadId,bool *out){
+    ++firmwareQueries;
     *out=needsUpdate;return probeFails;
 }
 int hidGetNpadStyleSet(int id){return styles[id];}
@@ -87,7 +89,7 @@ u64 uiTime(){return clockMs;}
 static unsigned probes=0;
 static bool defer=false;
 static ProbeResult probeHomeLight(unsigned slot,u64 id) {
-    assert(slot==1 && id==proId);
+    assert((slot==1 && id==proId) || (slot==9 && id==2));
     if(defer) return ProbeDeferred;
     ++probes;
     return Controller::probeLight({id});
@@ -268,6 +270,32 @@ static void hotplug() {
     assert(!StepFeedback() && previewResult.load()==(2|(3<<2)) && !references);
     puts("Hotplug: dormant LED, reconnect, no replay, split preview and service release OK");
 }
+static void joyConReconnect() {
+    const unsigned queriesBefore=firmwareQueries;
+    // Same pair attached, wireless, and reattached. The firmware hint never
+    // masks a successful probe, even after the delayed capability refresh.
+    FeedbackAvailability ui;
+    lite=false; needsUpdate=true; proId=2; styles[32]=2;
+    p1Keys=0; handheldKeys=1;
+    assert(ui.refreshDevices(1,false,true) && ui.slot==9 && ui.caps==3);
+    styles[32]=0; styles[0]=HidNpadStyleTag_NpadJoyDual;
+    p1Keys=1; handheldKeys=0;
+    assert(ui.refreshDevices(1) && ui.slot==1 && ui.caps==3);
+    clockMs+=701;
+    assert(!ui.refreshDevices() && ui.caps==3);
+    styles[0]=HidNpadStyleTag_NpadJoyRight;
+    rejectLight=true;
+    assert(ui.refreshDevices(1) && ui.caps==1);
+    rejectLight=false;
+    clockMs+=2501;
+    assert(ui.refreshDevices() && ui.caps==3);
+    styles[0]=HidNpadStyleTag_NpadJoyLeft;
+    assert(ui.refreshDevices(1) && ui.caps==1);
+    styles[0]=0; styles[32]=2; handheldKeys=1; p1Keys=0;
+    assert(ui.refreshDevices(1) && ui.slot==9 && ui.caps==3);
+    assert(firmwareQueries==queriesBefore);
+    puts("Joy-Con: handheld, wireless pair, single right/left, probe failure, retry and reattach OK");
+}
 int main() {
     unsigned unknown=0;
     styles[32]=2;
@@ -371,5 +399,6 @@ int main() {
     previewBreathing();
     hotplug();
     menuOwnership();
+    joyConReconnect();
     puts("HID: 1-100% clamped motors, paired and fallback stop, busy/disabled, fade and dark tails OK");
 }

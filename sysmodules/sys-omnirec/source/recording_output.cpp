@@ -998,7 +998,7 @@ static unsigned probeControllerLight(unsigned slot) {
     using namespace feedback;
     if(!hidGetSharedmemAddr() || !retainLightService()) return ProbeDeferred;
     ProbeResult result=ProbeDeferred;
-    Controller::lightTarget(slot,[&](HidsysUniquePadId id) {
+    Controller::lightTarget(slot,[&](HidsysUniquePadId id,HidsysUniquePadType) {
         result=Controller::probeLight(id);
         return true;
     });

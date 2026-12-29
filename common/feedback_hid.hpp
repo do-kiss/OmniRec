@@ -106,7 +106,7 @@ struct Controller {
                     continue;
                 }
                 if((type==HidsysUniquePadType_RightController || type==HidsysUniquePadType_FullKeyController ||
-                    type==HidsysUniquePadType_Embedded) && attempt(ids[i])) return true;
+                    type==HidsysUniquePadType_Embedded) && attempt(ids[i],type)) return true;
             }
             return false;
         });
@@ -138,8 +138,11 @@ struct Controller {
         else if(allowed && motors(id(slot),style(slot),out,&unknown)) caps|=MotorAvailable;
         if(unknown) uncertain|=MotorAvailable;
         unknown=false;
-        if(lightTarget(slot,[&](HidsysUniquePadId target) {
+        if(lightTarget(slot,[&](HidsysUniquePadId target,HidsysUniquePadType type) {
             if(lightId) *lightId=target.id;
+            // A right Joy-Con can accept timed HOME light patterns even when
+            // HID recommends a firmware update. Let the output probe decide.
+            if(type==HidsysUniquePadType_RightController) return true;
             bool update=false;
             if(hidsysIsFirmwareUpdateNeededForNotification(target,&update)) {
                 unknown=true;
@@ -189,7 +192,7 @@ struct Controller {
         // Isolate the fast single-preview cutoff without changing the waveform.
         const bool fastSingle=breathPreview && e.cadence==Normal && e.speed==3 && repeats==1;
         const uint64_t ms=fastSingle?2550:(repeats?spec.ms*repeats+slack:12000);
-        const bool ok=lightTarget(repeats?preferred:loopPreferred,[&](HidsysUniquePadId pad) {
+        const bool ok=lightTarget(repeats?preferred:loopPreferred,[&](HidsysUniquePadId pad,HidsysUniquePadType) {
             if(hasLight && lit.id!=pad.id) clear();
             if(hidsysSetNotificationLedPatternWithTimeout(&p,pad,ms*1000000ull)) {
                 rejected|=LightAvailable;
