@@ -15,7 +15,7 @@ static Framebuffer fb;
 
 #include "hud/indicator.h"
 static unsigned countAlpha,capAlpha;
-static u32 indicator(void) {
+static u64 indicator(void) {
     u64 on=0;
     if(R_FAILED(serviceDispatchOut(&ctl,24,on))) return 0;
     hudLanguage=(unsigned)(on>>56);
@@ -23,7 +23,7 @@ static u32 indicator(void) {
     if(hudSlot>=6) hudSlot=2;
     countAlpha=(on>>40)&127;
     capAlpha=(on>>48)&127;
-    return (u32)on;
+    return omniHudDecode(on)|(on&OMNI_HUD_PAUSED);
 }
 static Result addStack(u32 stack) {
     const struct { u32 stack,pad; u64 id; } in={stack,0,layer.layer_id};
@@ -56,10 +56,15 @@ static void showHud(void) {
     u32 last=0;
     int layerX=808,layerY=412;
     HudTransition motion={0};
-    u64 began=0,confirmed=0,next=0;
+    u64 began=0,confirmed=0,next=0,pauseUntil=0;
+    bool saveFromPause=false;
     int returnOffset=0;
     for(;;) {
-        const u32 packet=indicator(),state=packet&15,style=packet&0x7f0;
+        const u64 incoming=indicator();
+        // Finish a visible entrance before changing the pip. Never teleport
+        // a flying or expanding capsule to its destination on an early pause.
+        const u32 packet=(incoming&15)==3 && motion.armed?((u32)incoming&~15u)|1u:(u32)incoming;
+        const u32 state=packet&15,style=packet&0x7f0;
         u32 data=packet>>11;
         if(!state) break;
         const bool card=state>=5 && state<=8;
@@ -73,8 +78,10 @@ static void showHud(void) {
             data&=0xfffff;
             if(!began) {
                 began=now;
+                saveFromPause=(incoming&OMNI_HUD_PAUSED) || (last&15)==3;
                 returnOffset=noCapsule?ReturnMs:motion.reverseOffset;
             }
+            if(saveFromPause) data|=SaveFromPause;
             age=(int)(now-began)+returnOffset;
             if(age<ReturnMs) scene=ReturnScene;
             else {
@@ -87,6 +94,7 @@ static void showHud(void) {
             }
         } else began=confirmed=0;
         if(counting) motion=(HudTransition){.armed=1};
+        if(state==3) motion=(HudTransition){0};
         bool moving=state==10 || scene==ReturnScene || (card && age<400);
         if(state==1 || state==4) {
             age=outwardAge(&motion,state==1,now);
@@ -94,8 +102,15 @@ static void showHud(void) {
             reveal=age;
             moving=motion.armed && (state==1 || !motion.parked);
         }
+        const int liveMs=pauseAge(&pauseUntil,last&15,state,now);
+        const bool changing=liveMs>=0;
+        if(changing) {
+            scene=3;
+            age=liveMs;
+        }
         // Throttle countdown packets independently of the 1 ms source clock.
         if((last&15)!=state || (!counting && state!=10 && packet!=last) ||
+           (changing && (!pauseUntil || now>=next)) ||
            ((moving || counting || card) && now>=next)) {
             HudPose p=hudPose(scene,age);
             if(p.x!=layerX || p.y!=layerY) {
@@ -110,16 +125,16 @@ static void showHud(void) {
                 fade=((u32)(countAlpha*(1-t)+capAlpha*t+.5f))<<4;
             }
             if(!paint(scene|fade,data,age,reveal)) break;
-            if(state==4 || state==1) {
+            if(!changing && (state==4 || state==1)) {
                 // Reverse from the last presented frame if stopped mid-flight.
                 if(age>=ArrivalMs) motion.parked=1;
                 motion.reverseOffset=scene==4?ReturnMs-age:FlightEnd-age;
                 if(age>=FlightEnd) motion=(HudTransition){0};
             }
             last=packet;
-            next=now+(moving?16:counting?25:30);
+            next=now+(changing?PauseFrameMs:moving?16:counting?25:30);
         }
-        svcSleepThread(moving?4000000:counting?8000000:12000000);
+        svcSleepThread(moving?4000000:(changing || counting)?8000000:12000000);
     }
     framebufferClose(&fb);
 window_done:

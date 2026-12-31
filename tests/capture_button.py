@@ -242,10 +242,18 @@ int main(){
     assert(dev[1].map.hardware_button_capture==21 && builtin==22);
     bits=HiddbgNpadButton_Capture;
     bool fast=false;
-    unsigned mode=1,gap=150;
+    unsigned mode=1,gap=150,event=0,hint=0;
+    auto replaySample=[&](Button& target,bool shared,bool allow,u64 t,unsigned mask,unsigned interval) {
+        bool held=target.read(shared,allow,t,fast,mask,interval,event,hint,mask);
+        if(event) {
+            assert(event==mask+1);
+            target.replay(t);
+        }
+        return held;
+    };
     auto sample=[&](u64 t,bool held=false,bool shared=false,bool allow=true){
         bits=held?HiddbgNpadButton_Capture:0;
-        return button.read(shared,allow,t,fast,mode,gap);
+        return replaySample(button,shared,allow,t,mode,gap);
     };
     assert(sample(1,true) && fast);
     assert(!sample(20) && !pulses); // held on entry
@@ -305,7 +313,7 @@ int main(){
     builtin=21;
     assert(recovery.set(true) && builtin==22);
     error=3;
-    for(int i=0;i<3;i++)assert(!recovery.read(false,true,10000,fast,1,180));
+    for(int i=0;i<3;i++)assert(!replaySample(recovery,false,true,10000,1,180));
     assert(!recovery.set(true,true) && builtin==21 && left==4 && full==21);
     error=0;
     Button timed{};
@@ -314,7 +322,7 @@ int main(){
     for(unsigned window:{100u,180u,400u}) {
         auto tick=[&](unsigned dt,bool pressed=false) {
             bits=pressed?HiddbgNpadButton_Capture:0;
-            timed.read(false,true,now+=dt,fast,mode,window);
+            replaySample(timed,false,true,now+=dt,mode,window);
         };
         auto before=pulses;
         mode=1;
@@ -332,7 +340,40 @@ int main(){
         mode=0;tick(10);tick(20,true);tick(60);
         assert(pulses==++before && down);tick(60);assert(!down);
     }
+    for(unsigned window:{100u,180u,400u}) {
+        const int before=pulses;
+        auto tick=[&](unsigned dt,bool pressed=false,unsigned id=3) {
+            bits=pressed?HiddbgNpadButton_Capture:0;
+            timed.read(false,true,now+=dt,fast,3,window,event,hint,id);
+            return event;
+        };
+        auto twice=[&] {
+            assert(!tick(10));
+            assert(!tick(10,true) && !tick(50));
+            assert(!tick(window,true) && !tick(50));
+        };
+        twice();
+        assert(!tick(window) && tick(1)==2 && !tick(10));
+        twice();
+        assert(!tick(window,true) && !tick(150,true) && tick(40)==3);
+        assert(!tick(window+5));
+        twice();
+        assert(!tick(window,true) && !tick(500,true) && !tick(30) && !tick(window+10));
+        twice();
+        assert(!tick(1,false,4) && !tick(window+1,false,4));
+        assert(pulses==before);
+        assert(!tick(10) && !tick(10,true) && !tick(80) && !tick(window) && !tick(1));
+        assert(pulses==before+1 && down);
+        assert(!tick(61) && !down);
+    }
     assert(timed.set(false));
+    // Replay from a chord must not remap Capture or keep services open.
+    timed.replay(now);
+    assert(users==1 && !buffers && down && !sys);
+    timed.read(false,true,now+999,fast,0,180,event,hint,0);
+    assert(fast && down);
+    timed.read(false,true,now+1000,fast,0,180,event,hint,0);
+    assert(!fast && !down && !users && !buffers && !sys);
     assert(!probeCount);
     for(auto& pad:dev)pad.connected=false;
     dev[3].connected=true;
@@ -344,7 +385,7 @@ int main(){
     assert(lite.set(true,true) && probeCount==0);
     auto input=[&](int t,bool held,bool shared=false){
         bits=held?HiddbgNpadButton_Capture:0;
-        lite.read(shared,true,t,fast,1,180);
+        replaySample(lite,shared,true,t,1,180);
     };
     input(0,false);input(10,true);input(90,false);input(150,true);input(240,false);
     assert(!down && pulses==beforeLite);

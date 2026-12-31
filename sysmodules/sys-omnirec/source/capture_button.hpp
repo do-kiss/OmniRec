@@ -19,7 +19,9 @@ class CaptureButton : private MappingOwnership {
     u64 tapSource=0;
     static constexpr u64 ReplayMs=1000;
     unsigned intervalMs=0;
-    unsigned taps=0,mode=1;
+    unsigned taps=0,tapHint=0;
+    u64 gestureId=0;
+    bool transientDebug=false;
     u64 lastUp=0,releaseAt=0;
     void resetTaps() {
         armed=candidate=false;
@@ -40,6 +42,7 @@ class CaptureButton : private MappingOwnership {
             if(pulseFailed && R_FAILED(neutral)) return;
         }
         releaseAt=0;
+        if(transientDebug) { hiddbgExit(); transientDebug=false; }
     }
     void systemPress(u64 now,bool replay) {
         resetTaps();
@@ -320,15 +323,33 @@ public:
         close();
         return !disable && restored;
     }
-    bool read(bool shared,bool allowTap,u64 now,bool& fast,unsigned replay,unsigned gap,unsigned *hint=nullptr) {
+    // A replay bound to a combo also works with native Capture mapping.
+    // Retain hid:dbg only for the pulse, without attaching an HDLS buffer.
+    void replay(u64 now) {
         std::scoped_lock lk(inputLock);
-        fast=requested;
-        if(!requested) return shared;
-        if(mode!=replay || intervalMs!=gap) {resetTaps();mode=replay;intervalMs=gap;}
+        if(releaseAt) return;
+        if(!attached) {
+            SmUse sm;
+            if(!sm.ok() || R_FAILED(hiddbgInitialize())) {
+                LogLine("capture: replay service unavailable");
+                return;
+            }
+            transientDebug=true;
+        }
+        systemPress(now,true);
+        if(!releaseAt && transientDebug) { hiddbgExit(); transientDebug=false; }
+    }
+    bool read(bool shared,bool allowTap,u64 now,bool& fast,unsigned mask,unsigned gap,
+              unsigned& event,unsigned& hint,u64 bindings) {
+        std::scoped_lock lk(inputLock);
+        event=0;
         if(releaseAt && now>=releaseAt) releasePulse();
+        fast=requested || releaseAt;
+        if(!requested) return shared;
+        if(gestureId!=bindings || intervalMs!=gap) {resetTaps();gestureId=bindings;intervalMs=gap;}
         bool pressed=false;
         u64 source=0;
-        if(!dump(pressed,hint,&source)) {
+        if(!dump(pressed,&hint,&source)) {
             resetTaps();
             if(failures<3) ++failures;
             return false;
@@ -351,9 +372,9 @@ public:
         // A new down edge within the window reserves the next tap immediately.
         // Never fire the single while that button is still held.
         if(taps && !candidate && now-lastUp>intervalMs) {
-            const bool single=taps==1;
+            if(taps==1) systemPress(now,false);
+            else if(taps==2 && (mask&1)) { event=2; hint=tapHint; }
             taps=0;
-            if(single) systemPress(now,false);
         }
         if(pressed) {
             if(armed) {
@@ -361,16 +382,24 @@ public:
                 candidate=true;
                 pressedAt=now;
                 tapSource=source;
+                tapHint=hint;
             }
         } else {
             armed=true;
             if(candidate) {
                 candidate=false;
                 if(now<=pressedAt || now-pressedAt>=450) taps=0;
-                else if(!mode) systemPress(now,false);
+                else if(!mask) systemPress(now,false);
                 else {
                     lastUp=now;
-                    if(++taps==mode+1) systemPress(now,true);
+                    // When both counts are assigned, wait for the third down
+                    // edge or expiry. Never emit both events for one gesture.
+                    ++taps;
+                    if((taps==2 && mask==1) || (taps==3 && (mask&2))) {
+                        event=taps;
+                        hint=tapHint;
+                        taps=0;
+                    }
                 }
             }
         }

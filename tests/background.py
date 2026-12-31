@@ -12,7 +12,8 @@ reasons=logger[logger.index('enum ViewerReason'):logger.index('void SetViewerRea
 wait=core[core.index('const char *CaptureWaitStatus()'):core.index('    /* v0.7.24: "SFTG"')]
 driver=vic[vic.index('static const char *ReadyDriver()'):vic.index('    void RunVicBlit(')]
 
-switch=code[code.index('static bool backgroundBusy()'):code.index('static unsigned probeControllerLight(')]
+switch=code[code.index('shortcut::Set shortcutConfig()'):code.index('void replayShortcutInput()')]
+switch+=code[code.index('static bool backgroundBusy()'):code.index('static unsigned probeControllerLight(')]
 switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings()')]
 service=(src/'service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
@@ -43,7 +44,8 @@ using namespace omnirec;
 std::atomic<uint32_t> settings{Default},countAlpha{20};
 std::atomic<bool> useMp4{false};std::atomic<uint8_t> recordedLayers{DefaultLayers};
 std::atomic<uint8_t> gapStep{DefaultGapStep};
-std::atomic<uint8_t> replayMode{1};bool captureFailed=false;
+std::atomic<bool> suspended{};
+std::atomic<uint64_t> shortcutBits{shortcut::Set{}.pack()};bool captureFailed=false;
 namespace ams::mitm::applet { using ::settings; }
 bool writable=true;
 bool saveSettings(Preferences){return writable;}
@@ -135,6 +137,22 @@ int main(){
     assert(connectOverlay(0)==version && launchMask==0x8300 && reservedKeys==0x1234);
     connectOverlay(0x8300);
     assert(launchMask==0x8300 && reservedKeys==0);
+    auto bindings=shortcut::Set{};
+    bindings.action[1]={2,shortcut::Long,3,2};
+    assert(!configure(shortcut::request(bindings)));
+    assert(shortcutBits==bindings.pack());
+    bindings.action[1].key=1;
+    assert(configure(shortcut::request(bindings))==4);
+    bindings.action[1].key=2;
+    bindings.action[0].key=12;
+    assert(configure(shortcut::request(bindings))==2);
+    active=suspended=true;
+    rec.opened=rec.waiting=true; rec.sink.message[0]='P';
+    auto held=snapshot();
+    assert(held.active==1 && held.busy && paused(held) && held.status[0]=='P');
+    assert(configure(Default)==1 && setBackground(0)==1);
+    active=suspended=false; rec.opened=rec.waiting=false;
+    assert(!configure(shortcut::request({})));
     static_assert(std::string_view(LAUNCH_DIR)=="sdmc:/atmosphere/contents/420000000524543B/flags");
     assert(flipBoot()==BootState::Error && background);
     fs::create_directories(fs::path(LAUNCH_DIR).parent_path());
@@ -224,30 +242,37 @@ int main(){
     assert(flipBoot()==BootState::On && background);
     assert(!setBackground(0));
     const auto cap=withMode(Default,Capture);
-    assert(!setBackground(1) && replayMode==1 && captureButton.stops>=2);
+    assert(!setBackground(1) && shortcutConfig().tapMask()==3 && captureButton.stops>=2);
     assert(captureButton.blocked && gapMs(gapStep)==180);
-    assert(!configure(withMode(cap,2)) && !captureButton.blocked);
+    auto comboOnly=shortcut::Set{};
+    comboOnly.action[0].key=2;
+    comboOnly.action[1].key=3;
+    comboOnly.action[2].key=4;
+    assert(!configure(shortcut::request(comboOnly)) && !captureButton.blocked);
     writable=false;
-    assert(configure(cap)==3 && !captureButton.blocked && replayMode==1);
+    assert(configure(shortcut::request({}))==3 && !captureButton.blocked && shortcutBits==comboOnly.pack());
     writable=true;
     captureButton.fail=true;
-    assert(configure(cap)==5 && captureFailed && !captureButton.blocked);
+    assert(configure(shortcut::request({}))==5 && captureFailed && !captureButton.blocked);
     captureButton.fail=false;
-    assert(!configure(cap) && captureButton.blocked && !captureFailed);
+    assert(!configure(shortcut::request({})) && captureButton.blocked && !captureFailed);
     assert(recordedLayers==DefaultLayers);
     for(unsigned i=0;i<LayerCount;i++) {
         assert(!configure(layerRequest(cap,VideoLayer(i),true)) && (recordedLayers&(1u<<i)));
         assert(!configure(layerRequest(cap,VideoLayer(i),false)) && !(recordedLayers&(1u<<i)));
     }
-    assert(!configure(tapGapRequest(cap,14)) && gapStep==14 && replayMode==1 && !recordedLayers);
-    assert(!configure(withHoldStep(cap,0)) && !captureButton.blocked);
-    assert(!configure(cap) && captureButton.blocked);
-    assert(!configure(withMode(cap,2)) && !captureButton.blocked && replayMode==1);
-    assert(!configure(cap) && captureButton.blocked);
-    for(unsigned mode:{0u,1u,2u}) {
-        assert(!configure(replayRequest(cap,mode)) && captureButton.blocked && replayMode==mode);
-        assert(!configure(withMode(cap,2)) && !captureButton.blocked && replayMode==mode);
+    assert(!configure(tapGapRequest(cap,14)) && gapStep==14 && shortcutConfig().tapMask()==3 && !recordedLayers);
+    for(unsigned mask=0;mask<8;mask++) {
+        auto mixed=shortcut::Set{};
+        for(unsigned i=0;i<3;i++) if(!(mask&(1<<i))) mixed.action[i]=comboOnly.action[i];
+        assert(!configure(shortcut::request(mixed)) && captureButton.blocked==bool(mask));
+        assert(shortcutConfig().pack()==mixed.pack() && shortcutConfig().tapMask()==(mask>>1));
     }
+    const auto swap=shortcut::Set{}.exchanged(0,2);
+    const auto stops=captureButton.stops;
+    assert(!configure(shortcut::request(swap)) && captureButton.stops==stops);
+    assert(snapshot().captureStatus==3 && modeOf(snapshot().config)==Capture && !holdStep(snapshot().config));
+    assert(!configure(formatRequest(cap,true)) && shortcutBits==swap.pack() && !holdStep(settings));
     assert(flipBoot()==BootState::Off && background);
     fs::create_directory(LAUNCH_FLAG);
     assert(flipBoot()==BootState::Error && fs::is_directory(LAUNCH_FLAG));

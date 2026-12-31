@@ -43,6 +43,42 @@ void controls() {
         assert(!sample(7800,false,true,command));
     }
     puts("Start/cancel/stop 800 ms, half fill, early release, focus loss and state changes OK");
+    static_assert(PauseGesture::durationNs==500000000);
+    for(bool paused:{false,true}) {
+        PauseGesture x;
+        const auto expected=paused?ResumeRecording:PauseRecording;
+        auto sample=[&](uint64_t ms,bool pressed,bool held,bool available=true,bool changed=false) {
+            return x.update(ms*1000000,pressed,held,available,paused!=changed);
+        };
+        assert(!sample(0,true,true));
+        assert(!sample(250,false,true) && x.hold.fill==0.5f);
+        assert(!sample(499,false,true));
+        assert(!sample(500,false,false) && !x.hold.fill);
+        assert(!sample(600,true,true));
+        assert(sample(1100,false,true)==expected && !x.hold.fill);
+        // A completed hold cannot toggle again, even after a state change.
+        assert(!sample(1110,true,true,true,true));
+        assert(!sample(1610,false,true,true,true));
+        assert(!sample(1650,false,false,true,true));
+        assert(!sample(1700,true,true,true,true));
+        assert(!sample(2199,false,true,true,true));
+        assert(sample(2200,false,true,true,true)==(paused?PauseRecording:ResumeRecording));
+        assert(!sample(2210,false,true) && !x.hold.command);
+        assert(!sample(2300,false,false));
+        // Leaving the row, another gesture or a remote toggle cancels X.
+        for(bool remote:{true,false}) {
+            assert(!sample(2400,true,true));
+            assert(!sample(2700,false,true,remote,remote) && !x.hold.fill);
+            assert(!sample(3000,false,true));
+            assert(!sample(3010,false,false));
+        }
+        assert(!sample(3100,true,true,false));
+        assert(!sample(3800,false,true) && !x.hold.command);
+        assert(!sample(3900,false,false));
+        assert(!sample(4000,true,true));
+        assert(sample(4517,false,true)==expected);
+    }
+    puts("Home X: 500 ms pause and resume, early release, repeat, focus and remote state changes OK");
     assert(valid(Default) && resolution(Default)==720 && fps(Default)==60 && qp(Default)==24);
     assert(countdown(Default)==3 && position(Default)==2 && capsuleStep(Default)==3);
     for(unsigned step=0;step<=6;++step) {
@@ -62,13 +98,6 @@ void controls() {
     }
     assert(combo("ZL + ZR + DDOWN")==UltraDefault);
     assert(combo("L+R+ddown")==masks[2] && !combo("L+unknown"));
-    assert(modeOf(effective(Default,UltraDefault))==Capture);
-    assert(effective(withMode(Default,1),UltraDefault)==withMode(Default,2));
-    assert(effective(Default,masks[2])==Default);
-    for(unsigned n=0;n<=Capture;n++) {
-        const auto config=effective(0x18d|(n<<4),UltraDefault);
-        assert((config&~0x70u)==0x18d && !conflicts((config>>4)&7,UltraDefault));
-    }
     assert(visual(1000,3000,false,false)==12 && visual(1999,3000,false,false)==12);
     assert(visual(2000,3000,false,false)==11 && visual(2999,3000,false,false)==11);
     assert(visual(3000,3000,false,false)==4 && visual(3001,0,false,false)==0);
@@ -98,7 +127,7 @@ void controls() {
                 auto cfg=withTransparency(v,t);
                 assert(valid(cfg) && transparency(cfg)==t && countdown(cfg)==sec);
                 assert(withTransparency(cfg,0)==v && modeOf(cfg)==modeOf(v));
-                assert(transparency(effective(cfg,UltraDefault))==t);
+                assert(transparency(showRecord(cfg,shortcut::Binding{}))==t);
             }
             for(unsigned i=0;i<sec*1000;i++)
                 assert(visual(i,sec*1000,false,false)==10+sec-i/1000);
@@ -107,17 +136,13 @@ void controls() {
         assert(n<KeyCount && withMode(raw,n)==raw);
         for(unsigned j=1;j<KeyCount;j++) {
             auto mask=blockedBy(masks[j]);
-            auto picked=modeOf(effective(raw,UltraDefault,mask));
-            assert(!conflicts(picked,UltraDefault) && !conflicts(picked,masks[j]));
-            if(n==j && n!=Capture) assert(picked!=j);
+            assert(bool(mask&(1u<<n))==conflicts(n,masks[j]));
         }
     }
-    assert(modeOf(effective(withMode(Default,1),UltraDefault,blockedBy(masks[2])))==3);
-    assert(modeOf(effective(Default,UltraDefault,~1u))==0);
     assert(conflicts(12,masks[2]) && conflicts(2,masks[12]));
     static_assert(holdMs(Default)==1500);
-    const auto disabled=withHoldStep(withMode(Default,2),0);
-    assert(!shortcutMode(disabled) && shortcutMode(withHoldStep(disabled,3))==2);
+    static_assert(!modeOf(showRecord(Default,{2,shortcut::Off,3,2})));
+    static_assert(modeOf(showRecord(Default,{2,shortcut::Tap,3,2}))==2);
     assert(!valid(withHoldStep(Default,7)));
     for(unsigned step=0;step<=6;step++) {
         const auto threshold=step*500;
@@ -129,7 +154,7 @@ void controls() {
         for(unsigned mode=0;mode<KeyCount;++mode) {
             Hold h;
             const auto cfg=withHoldStep(withMode(Default,mode),step);
-            assert(modeOf(cfg)==mode && shortcutMode(cfg)==(step?mode:0));
+            assert(modeOf(cfg)==mode && holdStep(cfg)==step);
             for(unsigned press=0;press<3;++press) {
                 auto t=press*5000+100;
                 assert(!h.update(mode,0,false,t-100,threshold));
@@ -179,6 +204,44 @@ void simulate(unsigned rate) {
     assert(r.metrics.frames==uint64_t(rate)*8*3600 && !r.metrics.gapCount);
     assert(r.sink.files>6 && r.sink.files<17);
     printf("8h simulated %u FPS: %u segments, %llu bytes counted\n",rate,r.sink.files,(unsigned long long)r.sink.total);
+}
+void pauseTransitions() {
+    nxrec::Recorder r;
+    uint8_t video[]={0,0,1,0x67,0x64,0,0x20,0,0,1,0x68,0xff,0,0,1,0x65,1};
+    uint8_t pcm[3840]{};
+    auto packet=[&](uint64_t us,bool picture,unsigned seq=0,unsigned width=1280) {
+        nxrec::Header h{0x52544653,2,uint16_t(picture?2:8),picture?width:48000u,
+            picture?720u:2u,0,uint32_t(picture?sizeof video:sizeof pcm),0,seq};
+        assert(r.receive(reinterpret_cast<const uint8_t*>(&h),sizeof h,us));
+        assert(r.receive(picture?video:pcm,h.length,us));
+    };
+    const uint64_t t=10000000;
+    packet(t,true);
+    // A natural one-second source transition must still include that second.
+    r.pauseVideo();
+    packet(t+1000000,true);
+    assert(r.metrics.gapCount==1 && r.last-r.origin==1000000);
+    // Audio is 20 ms ahead of the last picture. Its already committed
+    // samples cannot be retracted or overwritten.
+    packet(t+1020000,false);
+    assert(r.samples==48960 && r.suspend() && r.mediaMs()==1020);
+    packet(t+2000000,true);
+    assert(!r.waiting && r.last-r.origin==1020000);
+    packet(t+1995000,false);
+    assert(r.alignPCM && r.samples==48960);
+    packet(t+2010000,false);
+    assert(!r.alignPCM && r.samples==49440);
+    assert(r.suspend());
+    const auto first=r.mediaMs();
+    // Different geometry triggers the existing part rollover at zero PTS.
+    packet(t+62000000,true,0,1920);
+    assert(!r.waiting && !r.splice && r.alignPCM && r.sink.files==2);
+    assert(r.totalMediaMs==first && r.origin==r.last && !r.samples);
+    packet(t+62010000,false);
+    assert(r.samples==480);
+    assert(r.close() && r.metrics.gapCount==1 && r.metrics.endDeltaMs()==0);
+    assert(r.totalMediaMs==first+17 && r.partIndex==2);
+    puts("Natural gaps, PCM leading video, late audio and forced rollover after pause OK");
 }
 void capturePolicy() {
     using namespace omnirec::capture;
@@ -281,4 +344,72 @@ static void debugBudget() {
     d.begin();
     assert(!d.live && !d.peak && !d.samples && !d.mainFailures && !d.auxFailures && !d.lastError);
 }
-int main(){ debugBudget(); capturePolicy(); controls(); simulate(30); simulate(60); }
+static void shortcuts() {
+    using namespace omnirec;
+    namespace sc=shortcut;
+    constexpr sc::Set defaults{};
+    static_assert(defaults.valid() && defaults.usesCapture() && defaults.tapMask()==3);
+    static_assert(defaults.action[0].trigger==sc::Long && defaults.action[0].step==3);
+    static_assert(defaults.action[1].click() && defaults.action[1].taps==2);
+    static_assert(defaults.action[2].click() && defaults.action[2].taps==3);
+    sc::Set set=defaults;
+    auto b=set.action[0];
+    b.trigger=sc::Tap;
+    const auto reserved=blockedBy(UltraDefault);
+    assert(set.resolve(0,b,reserved) && b.key==6 && b.trigger==sc::Tap && b.step==3);
+    b=set.action[0]; b.trigger=sc::Tap;
+    assert(!set.resolve(0,b,~0u));
+    set.action[2].trigger=sc::Off;
+    b=set.action[0]; b.trigger=sc::Tap;
+    assert(set.resolve(0,b,reserved) && b.key==Capture && b.taps==3);
+    assert(set.action[1].bits()==defaults.action[1].bits() && !set.action[2].enabled());
+    set.action[0]=b;
+    b=set.action[2]; b.trigger=sc::Tap;
+    assert(set.resolve(2,b,reserved) && b.key==6);
+    assert(set.action[0].taps==3 && set.action[1].taps==2);
+    set=defaults;
+    set.action[0].key=2;
+    for(unsigned a=0;a<3;++a) for(unsigned other=0;other<3;++other) {
+        const auto swapped=set.exchanged(a,other);
+        assert(swapped.valid() && swapped.action[a].bits()==set.action[other].bits());
+        assert(swapped.exchanged(a,other).pack()==set.pack());
+        assert(sc::Set::unpack(swapped.pack()).pack()==swapped.pack());
+    }
+    for(unsigned key:sc::order) for(unsigned other:sc::order) {
+        for(unsigned trigger:{sc::Tap,sc::Long}) for(unsigned step=1;step<=6;step++) {
+            const sc::Binding x{uint8_t(key),uint8_t(trigger),uint8_t(step),3};
+            const sc::Binding y{uint8_t(other),sc::Long,1,2};
+            assert(sc::overlap(x,y)==sc::overlap(y,x));
+            assert(sc::overlap(x,y)==(conflicts(key,masks[other]) ||
+                   (key==Capture && key==other && trigger==sc::Long)));
+            assert(sc::Binding::from(x.bits()).bits()==x.bits());
+            sc::Set test=defaults;
+            test.action[0]=y;
+            auto chosen=x;
+            assert(test.resolve(1,chosen,reserved));
+            assert(!sc::overlap(chosen,y) && !conflicts(chosen.key,UltraDefault));
+        }
+    }
+    ShortcutInput input;
+    assert(!input.sample(defaults,0,true,0,false,100));
+    assert(!input.sample(defaults,0,true,0,false,1599));
+    assert(input.sample(defaults,0,true,0,false,1600)==1);
+    assert(!input.sample(defaults,0,true,0,false,4000));
+    assert(!input.sample(defaults,0,false,0,false,4010));
+    assert(input.sample(defaults,0,false,2,false,4500)==2);
+    assert(input.sample(defaults,0,false,3,false,4700)==4);
+    assert(input.sample(defaults.exchanged(0,1),0,false,2,false,4800)==1);
+    for(unsigned i=0;i<3;++i) {
+        set=defaults;
+        set.action[i]={3,sc::Tap,6,2};
+        auto mask=masks[3];
+        assert(!input.sample(set,mask-1,false,0,false,5000));
+        assert(input.sample(set,mask,false,0,false,5010)==(1u<<i));
+        assert(!input.sample(set,mask,false,0,false,6000));
+        assert(!input.sample(set,0,false,0,false,6100));
+        assert(input.sample(set,mask,false,0,false,6110)==(1u<<i));
+        assert(!input.sample(set,mask,false,0,true,6120));
+    }
+    puts("Independent shortcuts, automatic allocation, swaps, overlaps, click counts, hold and instant chords OK");
+}
+int main(){ shortcuts(); pauseTransitions(); debugBudget(); capturePolicy(); controls(); simulate(30); simulate(60); }

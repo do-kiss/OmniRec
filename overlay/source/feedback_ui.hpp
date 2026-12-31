@@ -74,7 +74,7 @@ static void lockFeedback(Item *row,bool locked) {
 }
 // Keep one layout and scrolling viewport for the entire value. Include
 // the divider in the disabled span so identical translated names are safe.
-class FeedbackItem : public SettingItem {
+class FeedbackItem : public SubmenuRow {
     fb::Effect effect{};
     unsigned caps=0;
     std::vector<std::string> dimmed;
@@ -86,7 +86,7 @@ class FeedbackItem : public SettingItem {
             dimmed.emplace_back(std::string(effect.motor?" · ":"")+tr(lightLabels[effect.light]));
     }
 public:
-    using SettingItem::SettingItem;
+    using SubmenuRow::SubmenuRow;
     void setEffect(fb::Effect e) {
         effect=e;
         setValue(effectLabel(e));
@@ -97,12 +97,8 @@ public:
         caps=mask;
         refreshColors();
     }
-    void drawValue(Renderer *r,s32 offset,bool clicked) override {
-        if(isLocked || dimmed.empty()) return SettingItem::drawValue(r,offset,clicked);
-        const auto color=(m_focused && ult::useSelectionValue)?
-            (clicked?tsl::clickTextColor:tsl::selectedValueTextColor):tsl::onTextColor;
-        const auto y=r->getVerticalCenterBaseline(getY(),m_listItemHeight,value.font);
-        paintLine(r,value,getX()+getWidth()-19-value.width,y,color,0,97,647,true,&dimmed);
+    const std::vector<std::string>* mutedParts() const override {
+        return dimmed.empty()?nullptr:&dimmed;
     }
 };
 class FeedbackMenu : public tsl::Gui {
@@ -342,7 +338,7 @@ template<class Refresh> static void addFeedback(List *list,const omnirec::ini::C
     auto header=new Heading(tr("Controller feedback"));
     list->addItem(header);
     for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Saved,fb::Cancel,fb::Failed}) {
-        auto item=new AutoRow<FeedbackItem>(tr(sceneLabels[i]));
+        auto item=new FeedbackItem(tr(sceneLabels[i]));
         rows[i]=item;
         item->setEffect(config.controller.scenes[i]);
         item->setClickListener([i,item,header,refresh](u64 down) {
@@ -351,7 +347,7 @@ template<class Refresh> static void addFeedback(List *list,const omnirec::ini::C
             if(item->isLocked) return true;
             omnirec::ini::Config cfg{};
             if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) header->error(tr("Settings not saved"));
-            else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],static_cast<FeedbackItem*>(item),omnirec::countdown(cfg.recording.config));
+            else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],item,omnirec::countdown(cfg.recording.config));
             return true;
         });
         list->addItem(item);

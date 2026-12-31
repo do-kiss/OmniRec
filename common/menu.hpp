@@ -36,13 +36,6 @@ inline uint32_t blockedBy(uint32_t launch) {
     for(unsigned n=1;n<KeyCount;n++) if(conflicts(n,launch)) bits|=1u<<n;
     return bits;
 }
-inline uint32_t effective(uint32_t config,uint32_t launch,uint32_t reserved=0) {
-    auto free=[&](unsigned mode){ return !(reserved&(1u<<mode)) && !conflicts(mode,launch); };
-    if(free(modeOf(config))) return config;
-    for(unsigned n:{2u,1u,3u,4u})
-        if(free(n)) return withMode(config,n);
-    return withMode(config,0);
-}
 // Scene 1: live timer, 4: waiting for keyframe, 11..15: countdown.
 inline unsigned visual(uint64_t now,uint64_t deadline,bool recording,bool menu) {
     if(menu) return 0;

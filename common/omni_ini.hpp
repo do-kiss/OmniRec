@@ -12,6 +12,8 @@ inline constexpr const char *positions[]={"top_left","top_center","top_right","b
 inline constexpr const char *bases[]={"start","end","duration","start_end"};
 inline constexpr const char *styles[]={"standard","compact","full"};
 inline constexpr const char *replayModes[]={"disabled","double","triple"};
+inline constexpr const char *actions[]={"record","pause","replay"};
+inline constexpr const char *triggers[]={"off","tap","hold"};
 inline constexpr const char *flags[]={"false","true"};
 
 inline View trim(View s) {
@@ -102,11 +104,25 @@ inline bool readEffect(View v,unsigned scene,feedback::Effect& e) {
 }
 inline constexpr const char *layerKeys[]={"include_menu","include_overlays","include_badge","include_volume","include_quick_settings","include_power_menu"};
 static_assert(sizeof layerKeys/sizeof *layerKeys==LayerCount);
+inline bool readBinding(View v,shortcut::Binding& b) {
+    View part[4];
+    for(unsigned i=0;i<4;i++) {
+        const auto comma=v.find(',');
+        if((comma==View::npos)!=(i==3)) return false;
+        part[i]=trim(v.substr(0,comma));
+        if(i<3) v.remove_prefix(comma+1);
+    }
+    const auto ms=number(part[2]),taps=number(part[3]);
+    if(ms<500 || ms>3000 || ms%500 || (taps!=2 && taps!=3)) return false;
+    b={uint8_t(choice(part[0],keys)),uint8_t(choice(part[1],triggers)),uint8_t(ms/500),uint8_t(taps)};
+    return b.valid();
+}
 inline bool decode(View text,Config& out) {
     bool showNames=true,logging=false;
     bool rightTime=false;
     feedback::Profile profile{};
     Preferences prefs{};
+    unsigned oldPause=2,oldStep=0,oldReplay=1;
     auto& raw=prefs.config;
     uint64_t seen=0;
     unsigned basis=0,format=0;
@@ -133,11 +149,20 @@ inline bool decode(View text,Config& out) {
             }
         } else if(section=="shortcut") {
             if(key=="replay" && choice(v,replayModes)<3) {
-                field=17; prefs.replay=choice(v,replayModes);
+                field=17; oldReplay=choice(v,replayModes);
+            } else if(const auto index=choice(key,actions); index<shortcut::Count) {
+                field=40+index;
+                if(!readBinding(v,prefs.bindings.action[index])) return false;
             } else if(key=="tap_interval_ms" && n>=GapMin && n<=gapMs(GapMaxStep) && (n-GapMin)%GapStep==0) {
                 field=19; prefs.gapStep=(n-GapMin)/GapStep;
             } else if(key=="system_capture" && flag<2) {
                 field=18; // Obsolete switch has no click-count meaning.
+            } else if(key=="pause_buttons") {
+                const auto mode=choice(v,keys);
+                if(mode>=KeyCount || mode==Capture || !mode) return false;
+                field=28+feedback::Count; oldPause=mode;
+            } else if(key=="pause_hold_ms" && n<=3000 && n%500==0) {
+                field=29+feedback::Count; oldStep=n/500;
             } else if(key=="buttons") {
                 const auto mode=choice(v,keys);
                 if(mode>=KeyCount) return false;
@@ -186,7 +211,24 @@ inline bool decode(View text,Config& out) {
         seen|=1ull<<field;
         return true;
     };
-    if(!parse(text,read) || (seen&0xfffe)!=0xfffe) return false;
+    if(!parse(text,read) || (seen&0xff9e)!=0xff9e) return false;
+    if(seen&(7ull<<40)) {
+        if((seen>>40)!=7 || (seen&(0x60ull|(1ull<<17)|(3ull<<(28+feedback::Count))))) return false;
+    } else {
+        // Existing INIs store the start key and a single replay gesture.
+        if((seen&0x60)!=0x60) return false;
+        auto& a=prefs.bindings.action;
+        if(modeOf(raw)) a[0].key=modeOf(raw);
+        if(modeOf(raw) && holdStep(raw)) a[0].step=holdStep(raw);
+        else a[0].trigger=shortcut::Off;
+        if(oldStep || oldReplay!=1 || !a[0].capture()) {
+            a[1]={uint8_t(oldPause),oldStep?shortcut::Long:shortcut::Off,uint8_t(oldStep?oldStep:3),2};
+            a[2].trigger=oldReplay && a[0].capture()?shortcut::Tap:shortcut::Off;
+            if(oldReplay) a[2].taps=oldReplay+1;
+        }
+    }
+    if(!prefs.bindings.valid()) return false;
+    raw=showRecord(raw,prefs.bindings.action[0]);
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
     out={prefs,showNames,logging,profile,rightTime};
@@ -195,18 +237,22 @@ inline bool decode(View text,Config& out) {
 inline bool encode(const Config& config,char *buf,size_t capacity) {
     const auto& prefs=config.recording;
     const auto raw=prefs.config,rule=naming(raw);
-    if(!valid(raw) || prefs.countdownAlpha>100 || prefs.replay>2 || prefs.gapStep>GapMaxStep) return false;
+    if(!valid(raw) || !prefs.bindings.valid() || prefs.countdownAlpha>100 || prefs.gapStep>GapMaxStep) return false;
     auto enabled=[&](VideoLayer layer){return flags[bool(prefs.layers&layerBit(layer))];};
+    const auto& a=prefs.bindings.action;
     int n=std::snprintf(buf,capacity,
         "[recording]\nquality = %s\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\ninclude_menu = %s\ninclude_overlays = %s\ninclude_badge = %s\ninclude_volume = %s\ninclude_quick_settings = %s\ninclude_power_menu = %s\n\n"
-        "[shortcut]\nbuttons = %s\nhold_ms = %u\nreplay = %s\ntap_interval_ms = %u\n\n"
+        "[shortcut]\nrecord = %s,%s,%u,%u\npause = %s,%s,%u,%u\nreplay = %s,%s,%u,%u\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
         "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\ntop_right = %s\n\n[diagnostics]\nlogging = %s\n",
         qualities[raw&3],resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
         enabled(VideoLayer::Menu),enabled(VideoLayer::Overlays),enabled(VideoLayer::Badge),
         enabled(VideoLayer::Volume),enabled(VideoLayer::Quick),enabled(VideoLayer::Power),
-        keys[modeOf(raw)],holdMs(raw),replayModes[prefs.replay],gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
+        keys[a[0].key],triggers[a[0].trigger],unsigned(a[0].step*500),unsigned(a[0].taps),
+        keys[a[1].key],triggers[a[1].trigger],unsigned(a[1].step*500),unsigned(a[1].taps),
+        keys[a[2].key],triggers[a[2].trigger],unsigned(a[2].step*500),unsigned(a[2].taps),
+        gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
         config.showNames?"filename":"duration",config.rightTime?"duration":"size",flags[config.logging]);
@@ -217,7 +263,7 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
         const char count[]={char('0'+e.repeats),0};
         const char *play=e.cadence==feedback::Once?"once":e.cadence==feedback::EachSecond?"each_second":count;
         int wrote=std::snprintf(buf+n,capacity-n,"%s%s = %s,%u,%s,%s,%u,%u\n",
-            i?"":"\n[controller]\n; rumble, strength, light, repeats (countdown: once/each_second), brightness, speed (1-5)\n",scenes[i],
+            i?"":"\n[controller]\n; rumble, strength, light, repeats/cadence, brightness, speed\n",scenes[i],
             motors[e.motor],unsigned(e.strength),lights[e.light],play,unsigned(e.brightness),unsigned(e.speed+1));
         if(wrote<=0 || size_t(wrote)>=capacity-n) return false;
         n+=wrote;

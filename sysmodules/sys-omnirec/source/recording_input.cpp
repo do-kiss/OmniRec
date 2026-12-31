@@ -155,7 +155,7 @@ namespace ams::mitm::applet {
             PadState pad;
             CaptureReader capture;
             HomeButtonReader home;
-            ::omnirec::Hold hold;
+            ::omnirec::ShortcutInput input;
             for (;;) {
                 if (!ready && !hid_failed) {
                     SmUse sm_hid;
@@ -172,30 +172,36 @@ namespace ams::mitm::applet {
                 const auto feedbackDue=ready?StepFeedback():0;
                 bool fastCapture=false;
                 if (ready) {
-                    const auto shortcut=::omnirec::shortcutConfig();
-                    const unsigned key=::omnirec::shortcutMode(shortcut);
+                    using namespace ::omnirec;
+                    const auto set=shortcutConfig();
                     padUpdate(&pad);
-                    const bool menu=::omnirec::menuKeys(padGetButtons(&pad));
-                    const bool wasDown=hold.down;
-                    const bool sharedCapture=capture.Held();
-                    unsigned hint=0;
-                    const bool physical=::omnirec::captureHeld(sharedCapture,!menu && key==::omnirec::Capture,fastCapture,hint);
-                    const bool fired=hold.update(menu?0:key,key?padGetButtons(&pad):0,key==::omnirec::Capture && physical,
-                                   armTicksToNs(armGetSystemTick())/1000000,::omnirec::holdMs(shortcut));
-                    if(fired) {
-                        using namespace ::omnirec;
-                        const auto source=key==Capture?
-                            feedback::Controller::captureSource(hint):
-                            feedback::Controller::buttonsSource(masks[key]);
-                        feedback::owner.store(source);
+                    const auto buttons=padGetButtons(&pad);
+                    const bool menu=menuKeys(buttons);
+                    const bool wasDown=input.holds[shortcut::Record].down;
+                    unsigned hint=0,taps=0;
+                    const bool physical=captureHeld(capture.Held(),!menu && set.usesCapture(),fastCapture,hint,taps,set);
+                    const auto now=armTicksToNs(armGetSystemTick())/1000000;
+                    const unsigned fired=input.sample(set,buttons,physical,taps,menu,now);
+                    const bool down=input.holds[shortcut::Record].down;
+                    const bool record=fired&(1u<<shortcut::Record);
+                    if(record) {
+                        const auto key=set.action[shortcut::Record].key;
+                        feedback::owner.store(key==Capture?feedback::Controller::captureSource(hint):
+                                              feedback::Controller::buttonsSource(masks[key]));
                     }
-                    if(fired || wasDown!=hold.down) ::omnirec::shortcutInput(hold.down,fired);
+                    // Instant gestures must also register intent before completion,
+                    // including when a second press cancels a countdown.
+                    if((down || record) && !wasDown) shortcutInput(true,false);
+                    if(record) shortcutInput(true,true);
+                    if(!down && (wasDown || record)) shortcutInput(false,false);
+                    if(!record && !down && (fired&(1u<<shortcut::Pause))) pauseShortcutInput();
+                    if(fired&(1u<<shortcut::Replay)) replayShortcutInput();
                     if (home.PressedEdge()) {
                         g_home_button_tick.store(armGetSystemTick(), std::memory_order_relaxed);
                         LogLine("homebtn: HOME pressed");
                     }
                 }
-                const unsigned inputWait=fastCapture?10:(hold.down || ::omnirec::indicatorRunning())?16:100;
+                const unsigned inputWait=fastCapture?10:(input.fast || ::omnirec::indicatorRunning())?16:100;
                 unsigned wait=inputWait;
                 if(feedbackDue) {
                     const auto now=armTicksToNs(armGetSystemTick())/1000000;

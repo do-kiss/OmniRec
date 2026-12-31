@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as d:
 #include <atomic>
 #include <string>
 #include "features.hpp"
+#include "launcher_protocol.h"
 #include <mutex>
 #include <cassert>
 #include "menu.hpp"
@@ -22,13 +23,17 @@ with tempfile.TemporaryDirectory() as d:
 using u64=uint64_t;
 using u32=uint32_t;
 using u8=uint8_t;
+namespace ams::os {
+    void SignalEvent(unsigned* count) { ++*count; }
+}
 namespace omnirec {
+unsigned commandWake=0;
 std::mutex mutex;
 struct Recorder { struct Sink { void status(const char* text){assert(!strcmp(text,"Ready"));} } sink; } rec;
 u64 clockMs=100;
 u64 nowMs(){return clockMs;}
 '''+excerpt('constinit std::atomic<bool> background','constinit std::atomic<u32> reservedKeys')+
-excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t cancelPacket(', 'void menuFrame()')+excerpt('void shortcutInput(', '\n}\n\nnamespace ams::mitm::applet')+'''
+excerpt('constinit std::atomic<u32> reservedKeys','u64 nowMs()')+excerpt('void reserveMenu','void loadLaunchMask')+excerpt('static uint32_t cancelPacket(', 'void menuFrame()')+excerpt('shortcut::Set shortcutConfig()', 'void replayShortcutInput()')+excerpt('void pauseShortcutInput()', '\n}\n\nnamespace ams::mitm::applet')+'''
 }
 namespace ui {
 using namespace omnirec;
@@ -125,8 +130,43 @@ int main(){
     dotWanted=true;
     hudLanguage=13;
     assert((hudPacket()&15)==1 && (hudPacket()>>56)==13);
+    auto bindings=shortcut::Set{};
+    bindings.action[1]={2,shortcut::Long,2,2};
+    shortcutBits=bindings.pack();
+    pauseShortcutInput();
+    assert(!menuCommand.load() && !commandWake);
+    firstFrameMs=1;
+    assert(shortcutConfig().action[1].key==2 && shortcutConfig().action[1].enabled());
+    reservedKeys=1<<2;
+    assert(!shortcutConfig().action[1].enabled());
+    reservedKeys=0;
+    // UI and shortcut share one command. Duplicates must not wake twice.
+    pauseShortcutInput();
+    menuAction(PauseRecording);
+    assert(commandWake==1 && menuCommand.exchange(0)==7);
+    suspended=true; frozenMs=12345;
+    const auto pausePacket=hudPacket();
+    // Hot-updated core with an older resident HUD, then a native HUD.
+    assert((pausePacket&15)==1 && (uint32_t(pausePacket)>>11)==12);
+    assert((omniHudDecode(pausePacket)&15)==3 && omniHudDecode(pausePacket)>>11==12);
+    assert((pausePacket>>56)==13 && ((pausePacket>>32)&7)==position(current.load()));
+    assert((menuPacket()&15)==3 && !hudPacket());
+    menuAction(3);
+    assert(controllerState()==2 && hudPacket()==pausePacket);
+    assert(recordingOpen() && !captureRunning());
+    assert(!videoBadge() && !wantsMenuFrame());
+    clockMs+=90000;
+    assert(hudPacket()==pausePacket);
+    menuAction(ResumeRecording);
+    pauseShortcutInput();
+    assert(commandWake==2 && menuCommand.exchange(0)==8);
+    suspended=false;
+    assert(hudPacket()==pausePacket); // still waiting for the IDR
+    frozenMs=0;
+    assert((omniHudDecode(hudPacket())&15)==1 && !(hudPacket()&OMNI_HUD_PAUSED));
     menuAction(2);
-    assert(menuCommand.exchange(0)==2 && controllerState()==1 && !hudPacket());
+    menuAction(7);
+    assert(commandWake==2 && menuCommand.exchange(0)==2 && controllerState()==1 && !hudPacket());
     active=dotWanted=false;
     finishScene=5;
     stopUntil=clockMs+5400;
@@ -144,6 +184,11 @@ int main(){
     assert(!menuVisible(clockMs) && controllerState()==1 && !hudPacket());
     menuSave=false; // the next recording is stopped by its shortcut
     assert(controllerState()==2 && (hudPacket()&15)==6);
+    const auto redSave=hudPacket();
+    finishPaused=true;
+    assert(hudPacket()==(redSave|OMNI_HUD_PAUSED) && omniHudDecode(hudPacket())==uint32_t(redSave));
+    finishPaused=false;
+    assert(hudPacket()==redSave);
     saveShown();
     dotClosed();
     assert(!stopUntil && controllerState()==1);

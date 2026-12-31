@@ -19,9 +19,9 @@ using u8=uint8_t;
 using namespace omnirec::audio;
 std::atomic<u64> audioSession{1},settings{},g_app_tid{2},g_app_pid{9},g_audio_present_pid{9},
     g_app_present_tick{},g_grc_data_ns{},g_audout_ns{},g_rec_sound_ns{},g_audio_state{};
-std::atomic<bool> pending{true},active{},g_audio_enabled{true},g_app_excluded{},
+std::atomic<bool> pending{true},active{},suspended{},g_audio_enabled{true},g_app_excluded{},
     g_ui_session_active{},g_home_running{},g_audio_active{};
-''' +net[net.index('u64 GameAudioSession()'):net.index('u32 NetIp()')]+r'''
+''' +net[net.index('bool NetClientPresent()'):net.index('u32 NetIp()')]+r'''
 u64 now=5000*Ms;
 u64 armGetSystemTick(){return now;}
 u64 armTicksToNs(u64 t){return t;}

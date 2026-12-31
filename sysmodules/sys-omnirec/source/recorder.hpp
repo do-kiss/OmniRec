@@ -22,6 +22,7 @@ struct Recorder {
     uint64_t origin{}, last{}, samples{};
     uint32_t width{},height{},sequence{},rate{60};
     bool opened{}, audio{}, saved{}, waiting{};
+    bool splice{}, alignPCM{};
     // Only one container is active per part. Both writers own plain storage.
     static_assert(sizeof(MkvIndex)<=sizeof(Mp4Writer));
     union { Mp4Writer mux{}; MkvIndex mkv; };
@@ -59,8 +60,8 @@ struct Recorder {
             padded+=count;
         }
         static constexpr uint64_t GapUs=250000;
-        void frame(uint64_t us) {
-            if(frames && us>=lastFrameUs+GapUs) {
+        void frame(uint64_t us,bool joining=false) {
+            if(!joining && frames && us>=lastFrameUs+GapUs) {
                 ++gapCount;
                 maxGapUs=std::max(maxGapUs,us-lastFrameUs);
             }
@@ -101,6 +102,21 @@ struct Recorder {
         }
         return true;
     }
+    // Explicit pauses cut time out of both tracks. An ordinary source change
+    // still preserves its original gap. The producer is stopped by the caller.
+    uint64_t nextSample() const {
+        return std::max(samples,clockSamples(last)+48000/rate);
+    }
+    uint64_t mediaMs() const { return totalMediaMs+(nextSample()+24)/48; }
+    bool suspend() {
+        if(!opened) return false;
+        pending={};
+        waiting=splice=true;
+        audio=false;
+        metrics.run=0;
+        // Cover the final picture once, even if the source is already muted.
+        return silenceUntil(nextSample(),last);
+    }
     void pauseVideo() {
         if(!opened || waiting) return;
         waiting=true;
@@ -112,7 +128,7 @@ struct Recorder {
     }
     bool close() {
         pending={};
-        waiting=false;
+        waiting=splice=alignPCM=false;
         if(!opened) return true;
         const auto stopTime=sink.clockNow();
         opened=false;
@@ -158,6 +174,15 @@ struct Recorder {
             // PCM batches carry acquisition time. Keep the physical sample count
             // continuous even in players that concatenate audio across PTS gaps.
             const uint64_t end=clockSamples(us);
+            // The first ring batch can straddle the new IDR. Jitter tolerance
+            // must not let pre-IDR audio move the whole resumed track forward.
+            if(alignPCM) {
+                if(end<=samples) { metrics.trimmed+=size/4; return true; }
+                const size_t keep=std::min<uint64_t>(size/4,end-samples)*4;
+                metrics.trimmed+=(size-keep)/4;
+                data+=size-keep; size=keep;
+                alignPCM=false;
+            }
             const uint64_t start=end>size/4 ? end-size/4 : 0;
             const uint64_t slack=2400; // 50 ms arrival jitter
             if((!audio || start>samples+slack) && !silenceUntil(start,us)) return false;
@@ -182,6 +207,7 @@ struct Recorder {
         checkGap(us);
         if(opened && h.seq<=sequence && !unit.key) pauseVideo();
         if(waiting && !unit.key) return true;
+        const bool joining=splice;
         if(opened && (h.width!=width || h.height!=height ||
            unit.sps.size!=ns || unit.pps.size!=np ||
            memcmp(unit.sps.data,sps,ns) || memcmp(unit.pps.data,pps,np) ||
@@ -225,7 +251,19 @@ struct Recorder {
         }
         // Do not emit hours of PCM at once after suspend. Keep regular
         // source transitions intact and remove only prolonged video outages.
-        if(us-last>10000000) origin+=us-last-1000000/rate;
+        if(joining) {
+            // If SPS/PPS or the size limit started a new part, its own clock
+            // already starts at zero. Otherwise continue exactly at the PCM
+            // boundary, including any samples already committed ahead of video.
+            if(splice) {
+                const auto nextUs=(nextSample()*1000+24)/48;
+                if(us<nextUs) return false;
+                origin=us-nextUs;
+                splice=false;
+            }
+            alignPCM=soundEnabled;
+            lastPCM=0;
+        } else if(us-last>10000000) origin+=us-last-1000000/rate;
         last=us; sequence=h.seq;
         if(soundEnabled) {
             const uint64_t head=clockSamples(us);
@@ -238,7 +276,7 @@ struct Recorder {
         }
         if(sink.position()>=3900ULL*1024*1024 ||
            !block(true,unit.key,(us-origin)/1000,unit.slice.data,unit.slice.size)) return false;
-        metrics.frame(us);
+        metrics.frame(us,joining);
         return true;
     }
 };

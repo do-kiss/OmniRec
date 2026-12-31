@@ -80,7 +80,9 @@ static void glyphAt(HudPixel *buf,int x,int y,const uint32_t *span,unsigned colo
         }
     }
 }
-static void clockText(HudPixel *buf,unsigned data) {
+// Keep the label and timer fixed when switching between live and paused.
+static void capsuleText(HudPixel *buf,unsigned data,unsigned accent) {
+    glyphAt(buf,HudWidth-BannerWidth+66,bannerY()+22,recMask[0],accent);
     unsigned sec=data%60,min=data/60%60,hr=data/3600%100;
     unsigned digits[]={hr/10,hr%10,10,min/10,min%10,10,sec/10,sec%10};
     int hours=data>=3600;
@@ -173,7 +175,9 @@ enum { SaveHalfHeight=100 };
 #else
 enum { SaveHalfHeight=105 };
 #endif
-enum { SaveHalfWidth=134 };
+// SaveFromPause is local to the renderer. The launcher has already stripped
+// the return-flight flag from the 20-bit duration field.
+enum { SaveHalfWidth=134, SaveFromPause=1u<<21, PauseAmber=0xf3bf };
 static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int reveal,int inset) {
     const int ok=state==6;
     const float grow=ease(age/335.f);
@@ -186,7 +190,8 @@ static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int r
     const int center=compact?86:78;
     const float cy=128+(center-128)*rise,rad=22+(compact?2:9)*grow;
     const float dissolve=ease(age/205.f);
-    if(dissolve<1) pip(buf,152,cy,15*(1-dissolve),0,0,0xf33f);
+    if(dissolve<1) pip(buf,152,cy,15*(1-dissolve),0,0,(seconds&SaveFromPause)?PauseAmber:0xf33f);
+    seconds&=~SaveFromPause;
     const unsigned accent=state==5?mixPixel(0xffff,0xffdb,grow):ok?0xfad6:0xf33f;
     float phase=age%800*0.00785398163f;
     float gap=1.885f*grow*(state==5?1:1-ease(reveal/180.f));
@@ -255,6 +260,7 @@ static float ease(float t) {
     return t<=0?0:t>=1?1:t*t*(3.f-2.f*t);
 }
 static HudPose hudPose(unsigned state,int flight) {
+    if(state==3) { state=1; flight=FlightEnd; }
     if(state==ReturnScene) { state=1; flight=FlightEnd-flight; }
     // Preserve the reverse path's end point. Only the outward white dot
     // starts moving without the old 75 ms delay.
@@ -312,7 +318,37 @@ static void arc(HudPixel *buf,float cx,float cy,float radius,float remaining) {
         pill(buf,cx+ex*r,cy+ey*r,3,0,0xf65f);
     }
 }
-static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int waiting) {
+enum { PauseMs=240, PauseFrameMs=30 };
+// Only animate an edge between two visible timers. Reopening the layer in
+// either state immediately paints that state. A reversal retraces the same curve.
+// The return value is the live portion of the transition, or -1 when idle.
+static inline int pauseAge(uint64_t *until,unsigned last,unsigned state,uint64_t now) {
+    if((last==1 && state==3) || (last==3 && state==1)) {
+        const uint64_t left=*until>now?*until-now:0;
+        *until=now+PauseMs-left;
+    } else if(state!=1 && state!=3) *until=0;
+    if(!*until) return -1;
+    const int remaining=*until>now?(int)(*until-now):0;
+    if(!remaining) *until=0;
+    return state==3?remaining:PauseMs-remaining;
+}
+// Two identical rounded bars initially occupy the same disc. Sample their
+// union once to keep the seam clean as they stretch and separate.
+static void pauseBars(HudPixel *buf,float cx,float cy,float t,unsigned ink) {
+    const float halfW=9-4*t,halfH=9+7.5f*t,r=9-6*t;
+    const float spread=8.5f*ease(t);
+    for(int j=(int)cy-17;j<=(int)cy+17;j++) {
+        float y=fabsf(j+.5f-cy)-halfH+r;
+        if(y<0) y=0;
+        for(int i=(int)cx-15;i<=(int)cx+15;i++) {
+            float x=fabsf(fabsf(i+.5f-cx)-spread)-halfW+r;
+            if(x<0) x=0;
+            coverPixel(&buf[pixelIndex(i,j)],ink,coverage(x,y,r));
+        }
+    }
+}
+static void capsuleFrame(HudPixel *buf,unsigned data,int flight,int collapse,int waiting,
+                         int pauseMs,int amberReturn) {
     HudPose p=hudPose(waiting?4:1,flight);
     float shrink=ease(collapse/265.f),open=waiting?0:ease((flight-ExpandStart)/215.f);
     float radius=111-79*shrink+5.5f*open;
@@ -321,13 +357,22 @@ static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int wait
     float dot=ease(collapse/145.f);
     // At rest the red radius, gap and rim are 8, 2 and 2 pixels on a
     // 720p panel. All contours share one physical centre and a single sample.
-    if(dot>0) pip(buf,p.cx,p.cy,(15-3*open)*dot,(5-2*open)*dot,
-                  (4-open)*dot,waiting?0xffff:mixPixel(0xffff,0xf33f,ease((flight-ExpandStart)/175.f)));
+    const float tint=amberReturn?1:ease((float)pauseMs/(float)PauseMs);
+    const unsigned ink=mixPixel(0xf33f,PauseAmber,tint);
+    if(pauseMs>80) {
+        pauseBars(buf,p.cx,p.cy,ease((pauseMs-80)/160.f),ink);
+    } else if(dot>0) {
+        // First draw the white ring inwards, then let the disc divide.
+        const float shrinkRim=ease(pauseMs/80.f);
+        const float core=15-3*open;
+        pip(buf,p.cx,p.cy,(core+(9-core)*shrinkRim)*dot,(5-2*open)*dot*(1-shrinkRim),
+            (4-open)*dot*(1-shrinkRim),waiting?0xffff:amberReturn?ink:
+            mixPixel(0xffff,ink,ease((flight-ExpandStart)/175.f)));
+    }
     if(waiting || flight<=ExpandStart+205) return;
-    const int x=HudWidth-BannerWidth;
-    glyphAt(buf,x+66,bannerY()+22,recMask[0],0x66f);
-    clockText(buf,data);
+    capsuleText(buf,data,mixPixel(0x66f,PauseAmber,tint));
     if(flight<FlightEnd) {
+        const int x=HudWidth-BannerWidth;
         int a=smooth(flight-ExpandStart-205,ExpandMs-205);
         for(int j=bannerY()+20;j<bannerY()+55;j++) for(int i=x+55;i<HudWidth-10;i++) {
             HudPixel *pixel=&buf[pixelIndex(i,j)];
@@ -339,6 +384,9 @@ static void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int wait
             *pixel=mixed;
         }
     }
+}
+static inline void capsule(HudPixel *buf,unsigned data,int flight,int collapse,int waiting) {
+    capsuleFrame(buf,data,flight,collapse,waiting,0,0);
 }
 static void countDigit(HudPixel *buf,unsigned n,float opacity) {
     if(opacity<=0 || n>=5) return;
@@ -394,8 +442,14 @@ static void drawInsetScene(HudPixel *buf,unsigned state,unsigned data,int age,in
         pill(buf,152,128,CountRadius-inset,0,0xd211);
         countDigit(buf,state-11,ease(left/125.f));
         arc(buf,152,128,CountRadius-inset,amount);
-    } else if(state==ReturnScene) capsule(buf,data,FlightEnd-age,FlightEnd,0);
-    else if(state==1) capsule(buf,data,age,reveal,0);
+    } else if(state==ReturnScene) {
+        const int paused=(data&SaveFromPause)!=0;
+        // Fold the bars into an amber dot before the capsule leaves its slot.
+        const int phase=paused && age<180?PauseMs*(180-age)/180:0;
+        capsuleFrame(buf,data&~SaveFromPause,FlightEnd-age,FlightEnd,0,phase,paused);
+    } else if(state==3) {
+        capsuleFrame(buf,data,FlightEnd,FlightEnd,0,PauseMs-age,0);
+    } else if(state==1) capsule(buf,data,age,reveal,0);
     else if(state==4) capsule(buf,0,age,reveal,1);
     else if(state>=5 && state<=8) saveCard(buf,state,data,age,reveal,inset);
 }

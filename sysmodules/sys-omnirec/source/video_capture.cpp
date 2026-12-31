@@ -2128,7 +2128,7 @@ namespace ams::mitm::applet {
                         VicStage("vb:wait_game");
                     }
                     for(int ms=0;ms<500;ms+=50) {
-                        os::SleepThread(TimeSpan::FromMilliSeconds(50));
+                        WaitForRecordingResume(50);
                         if(NetClientPresent()) break;
                     }
                 }
@@ -3841,7 +3841,7 @@ namespace ams::mitm::applet {
                     CaptureRelease("live");
                     if (idle_long()) { LogLine("   capture: idle for 2 s, releasing engines"); return; }
                     for(int wait=0;wait<100 && !drain::closed && !NetClientPresent();wait+=25)
-                        os::SleepThread(TimeSpan::FromMilliSeconds(25));
+                        WaitForRecordingResume(25);
                     continue;
                 }
                 said_wait_viewer = false;
@@ -4125,6 +4125,7 @@ namespace ams::mitm::applet {
                  * game's at once - the 1 s pause was most of the 1.35 s the
                  * viewer stood still when a game was quit (ovl3d) */
                 else if (end == StreamEnd::GameGone && g_ui_stream_armed) { os::SleepThread(TimeSpan::FromMilliSeconds(50)); }
+                else if (end == StreamEnd::ViewerGone && ::omnirec::recordingOpen()) { continue; } // pause: enter the normal idle loop immediately
                 else if (end != StreamEnd::Reconfigure && end != StreamEnd::Disabled && end != StreamEnd::Regrow) { os::SleepThread(TimeSpan::FromSeconds(1)); }
                 else if (end == StreamEnd::Reconfigure && g_size_restart_gen != ~0u && g_size_restart_gen == g_game_surface.generation) {
                     /* v0.7.24 (#114, #98): only the picture size changed, in the
@@ -8537,7 +8538,7 @@ namespace ams::mitm::applet {
             /* v0.7: a viewer on the network takes this stream (docked, there is
              * no USB at all); the transport functions follow g_tx_net */
             g_tx_net = live && !g_uvc_mode && NetClientPresent();
-            ON_SCOPE_EXIT { if (g_tx_net.exchange(false)) { NetLogStats("nvstream"); } };
+            ON_SCOPE_EXIT { RecordingStreamEnded(); };
             // A stop during source discovery must not enter USB startup.
             if(live && !g_uvc_mode && !g_tx_net) return StreamEnd::ViewerGone;
             if(g_tx_net) LogLine("capture: H.264 output to SD");
@@ -9000,6 +9001,7 @@ namespace ams::mitm::applet {
                 if (live && g_applet_needs_memory.load(std::memory_order_relaxed)) { why = "an applet needs the memory"; end = StreamEnd::Disabled; break; }
                 if (live && g_reconfig_request.exchange(false, std::memory_order_relaxed)) { why = "new settings from the manager app"; end = StreamEnd::Reconfigure; break; }
                 if (live && g_app_excluded.load(std::memory_order_relaxed)) { why = "this app was excluded"; end = StreamEnd::Disabled; break; }
+                if (localOutput && (i & 7) == 0 && !NetClientPresent()) { why = "output idle"; end = StreamEnd::ViewerGone; break; }
                 if (live && (i & 7) == 0 && UsbViewerSaidBye()) { why = "recording stopped"; end = StreamEnd::ViewerGone; break; }   /* v0.7.12 */
                 /* exp/detach-on-home: present stall is a probe only - loads also
                  * pause queueBuffer. Detach when HOME button / Album / applet
@@ -9353,8 +9355,14 @@ namespace ams::mitm::applet {
              * and the next made the viewer wait ~1.4 s (ovl3c). They are held
              * until the next stream's first frame is out. */
             if (end == StreamEnd::GameGone || end == StreamEnd::Reconfigure) { LogDefer(true); }
-            LogLine("capture: source stopped: %s", end==StreamEnd::ViewerGone && g_tx_net && !NetClientPresent() ? "recording ended" : why);
-            if (end == StreamEnd::ViewerGone) { g_viewer_crop.store(false, std::memory_order_relaxed); g_size_lock.store(0, std::memory_order_relaxed); }   /* v0.7.16: the next viewer says again */
+            const bool paused = end == StreamEnd::ViewerGone && localOutput && ::omnirec::recordingOpen();
+            LogLine("capture: source stopped: %s", paused ? "recording paused" :
+                    end==StreamEnd::ViewerGone && g_tx_net && !NetClientPresent() ? "recording ended" : why);
+            if (end == StreamEnd::ViewerGone && !paused) {
+                // A user pause releases the source but keeps the file geometry.
+                g_viewer_crop.store(false, std::memory_order_relaxed);
+                g_size_lock.store(0, std::memory_order_relaxed);
+            }   /* v0.7.16: the next viewer says again */
             if (s.center_frames != 0) {   /* v0.7.16 */
                 LogLine("   encoder: a centred crop in %u frames (only the middle was recorded)", s.center_frames);
             }

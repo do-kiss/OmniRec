@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 py=${PYTHON:-python3}
 "$py" test.py
 "$py" gap.py
+"$py" pause.py
 "$py" audio_fallback.py
 "$py" pin_retry.py
 "$py" early_guard.py
@@ -15,6 +16,7 @@ c++ -O2 -std=c++20 -I../common -I../sysmodules/sys-omnirec/source -I../overlay/s
 "$py" runtime_log.py
 "$py" background.py
 "$py" capture_button.py
+"$py" shortcut_ui.py
 "$py" mapping_probe.py
 "$py" resident.py
 "$py" managed_session.py

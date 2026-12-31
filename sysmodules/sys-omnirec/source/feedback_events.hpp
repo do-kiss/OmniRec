@@ -39,6 +39,13 @@ inline void notify(unsigned scene=Count) {
     recording=scene==Start;
     submit(scene<Count?profile.scenes[scene]:Effect{},runningLight());
 }
+// Continue the running effect without repeating the start vibration.
+inline void resumeRecording() {
+    previewClock.store(0);
+    previewing=false;
+    recording=true;
+    submit({},runningLight());
+}
 inline void endPreview(uint64_t now) {
     if(!previewing) return;
     previewing=false;

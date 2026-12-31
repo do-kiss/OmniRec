@@ -1,13 +1,62 @@
 #include <assert.h>
 #include <stdio.h>
 #include "hud/indicator.h"
-static HudPixel pixels[HudWidth*HudHeight];
+#include "launcher_protocol.h"
+static HudPixel pixels[HudWidth*HudHeight],live[HudWidth*HudHeight];
 static unsigned alpha(int x,int y) { return pixels[pixelIndex(x,y)]>>24; }
 static int extent(int y) {
     for(int x=HudWidth-1;x>=0;x--) if(alpha(x,y)) return x;
     return -1;
 }
+static void pauseAnimation(void) {
+    uint64_t until=0;
+    assert(pauseAge(&until,0,3,500)==-1); // reopening a paused HUD
+    assert(pauseAge(&until,1,3,600)==PauseMs);
+    assert(pauseAge(&until,3,3,700)==PauseMs-100);
+    assert(pauseAge(&until,3,1,700)==PauseMs-100);
+    assert(pauseAge(&until,1,1,800)==PauseMs && !until);
+    assert(pauseAge(&until,1,1,860)==-1);
+    assert(pauseAge(&until,1,3,900)==PauseMs);
+    assert(pauseAge(&until,3,3,1140)==0 && !until);
+    assert(pauseAge(&until,3,3,1600)==-1);
+    assert(pauseAge(&until,3,1,1700)==0);
+    assert(pauseAge(&until,1,5,1740)==-1 && !until);
+    for(hudSlot=0;hudSlot<6;++hudSlot) {
+        const unsigned time=hudSlot%2?3723:12;
+        renderHud(live,1,time,FlightEnd,FlightEnd);
+        renderHud(pixels,3,time,PauseMs,0);
+        assert(!memcmp(pixels,live,sizeof live));
+        for(int age=PauseMs;age>=0;age-=PauseFrameMs) {
+            renderHud(pixels,3,time,age,0);
+            for(int y=bannerY();y<bannerY()+BannerHeight;++y)
+                for(int x=HudWidth-BannerWidth+143;x<HudWidth;++x)
+                    assert(pixels[pixelIndex(x,y)]==live[pixelIndex(x,y)]);
+        }
+        // The first return frame must exactly match the paused timer, even
+        // with hours visible. No red core or label during the return flight.
+        renderHud(live,ReturnScene,time|SaveFromPause,0,0);
+        assert(!memcmp(pixels,live,sizeof live));
+        for(int ms=0;ms<=ReturnMs;ms+=15) {
+            renderHud(pixels,ReturnScene,time|SaveFromPause,ms,0);
+            for(unsigned i=0;i<HudWidth*HudHeight;i++)
+                assert(pixels[i]!=0xff3333ff && pixels[i]!=0xff6666ff);
+            if(ms>=180) {
+                const HudPose p=hudPose(ReturnScene,ms);
+                assert(pixels[pixelIndex((int)p.cx,(int)p.cy)]==0xff33bbff);
+            }
+        }
+        renderHud(pixels,5,time|SaveFromPause,0,0);
+        assert(pixels[pixelIndex(152,128)]==0xff33bbff);
+        renderHud(pixels,5,time,0,0);
+        assert(pixels[pixelIndex(152,128)]==0xff3333ff);
+        renderHud(pixels,6,time|SaveFromPause,1400,550);
+        renderHud(live,6,time,1400,550);
+        assert(!memcmp(pixels,live,sizeof live));
+    }
+    puts("Pause: reversible 240 ms, idle redraw gate, fixed timer, amber return and spinner handoff OK");
+}
 int main(void) {
+    pauseAnimation();
     for(hudSlot=0;hudSlot<6;hudSlot++) {
         for(int late=0;late<2;late++) {
             HudTransition m={.armed=1};
@@ -40,6 +89,35 @@ int main(void) {
             }
             assert(changes>20 && prev==HudWidth-1);
             for(int seconds=0;seconds<360000;seconds+=35999) {
+                const uint32_t scene=3u|(35u<<4)|((unsigned)seconds<<11);
+                const uint64_t packet=omniHudEncode(scene)|((uint64_t)hudSlot<<32)|
+                    (20ull<<40)|(35ull<<48)|(13ull<<56);
+                assert(((packet>>32)&7)==hudSlot && (uint32_t)(packet>>40)==0x0d2314);
+                assert(omniHudDecode(packet)==scene);
+                // A resident launcher that only understands the old fields
+                // must draw a frozen capsule, not an empty layer.
+                assert((packet&15)==1 && (uint32_t)packet>>11==(unsigned)seconds);
+                renderHud(pixels,(uint32_t)packet&0x7ff,(uint32_t)packet>>11,FlightEnd,FlightEnd);
+                assert(extent(bannerY()+37)==HudWidth-1);
+                memcpy(live,pixels,sizeof live);
+                renderHud(pixels,omniHudDecode(packet)&0x7ff,omniHudDecode(packet)>>11,0,0);
+                assert(hudPose(3,0).x==hudPose(1,FlightEnd).x);
+                assert(hudPose(3,0).y==hudPose(1,FlightEnd).y);
+                assert(extent(bannerY()+37)==HudWidth-1);
+                const int left=HudWidth-BannerWidth;
+                const unsigned amber=0xa633bbff;
+                for(int i=0;i<2;i++)
+                    assert(pixels[pixelIndex(left+29+i*17,bannerY()+37)]==amber);
+                unsigned ink=0;
+                for(int y=bannerY();y<bannerY()+BannerHeight;y++) for(int x=left+66;x<HudWidth;x++) {
+                    const unsigned index=pixelIndex(x,y);
+                    if(x>=left+143) assert(pixels[index]==live[index]); // white clock, exact position
+                    else if(live[index]==0xa66666ff) {
+                        assert(pixels[index]==amber);
+                        ++ink;
+                    }
+                }
+                assert(ink>100);
                 renderHud(pixels,1,seconds,FlightEnd,FlightEnd);
                 int edge=0;
                 for(int j=0;j<HudHeight;j++) for(int i=0;i<HudWidth;i++) {

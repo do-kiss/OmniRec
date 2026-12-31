@@ -90,8 +90,17 @@ for f in sorted((root/'lang').glob('*.json')):
     for k,v in d.items(): test(331,19,v.replace('{n}','9999'),17)
     test(331,18,'OmniRec-Start-20261218-153025-End-20261218-153444-001.mkv',18)
     assert d['Controls   Auto-start'].startswith(d['Controls']+'  ')
-    for heading in ('Recording  Hold ','Controls','Controls   Auto-start'):
+    for heading in ('Recording','Controls','Controls   Auto-start'):
         test(372-24,16,d[heading],16)
+    for cmd in ('Hold  to start','Hold  to cancel','Hold  to stop'):
+        test(348,16,d['Recording']+'  '+d[cmd],16)
+    for hint in (d['Hold  to pause'],d['Hold  to resume']):
+        title=d['Recording']+'  '+d['Hold  to stop']+'  '+hint
+        # RecordingHeading first drops divider padding on wide system fonts.
+        if measure(title.encode(),14)>348:
+            test(348,16,title.replace('  ',''),13)
+        else:
+            test(348,16,title,14)
     for state in ('Locked','Toggle'):
         title=d['Controls   Auto-start']+' '+d[state]
         test(348,16,title,16)
@@ -100,15 +109,37 @@ for f in sorted((root/'lang').glob('*.json')):
         room=372-66+16-measure(value.encode(),20)
         assert measure(value.encode(),20)<=200, (code,key,value)
         test(room,23,d[key],18)
+    def submenu(key,value):
+        # Margins 19 px per side, native arrow and an 8 px gap.
+        room=372-38-8-measure(''.encode(),20)
+        test(room,23,d[key],20,value)
     for key in ('Settings','Visuals and haptics'):
         setting(key,'\uE14A')
-    for label,choices in [('Record shortcut',['Capture button','Off']),('Settings',['After recording']),
+    for label,choices in [('Settings',['After recording']),
                           ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
-                          ('Save replay with Capture',['Disabled','Double tap','Triple tap'])]:
+                          ('Trigger mode',['Off','Tap','Hold'])]:
         for v in choices: setting(label,d[v])
     combo='+++'
-    setting('Record shortcut',combo)
+    setting('Shortcuts','\uE14A')
+    for key in ('Assignments','Shortcut activation','Shortcut reassigned','Button combinations','System button'):
+        test(336,16,d[key],16)
+    test(346,24,d['Swap shortcuts?'])
+    test(164,20,' '+d['Cancel'])
+    test(164,20,' '+d['Swap'])
+    test(280-measure(d['{n} s'].replace('{n}','1.5').encode(),16),16,d['Hold time'],16)
+    for name in ('Start / Stop','Pause / Resume','Save replay'):
+        test(181,26,d[name])
+        test(322-measure(d[name].encode(),17),23,combo,18)
+        for v in (d['Off'],combo,d['Capture']+' · '+d['Double tap'],d['Capture']+' · '+d['Triple tap'],
+                  d['Capture']+' · '+d['{n} s'].replace('{n}','1.5'),combo+' · '+d['{n} s'].replace('{n}','2.5')):
+            test(156,17,v)
+            test(336-measure(v.encode(),16),16,d['Shortcut activation'],16)
+            submenu(name,v)
+    for taps in ('Double tap','Triple tap'):
+        test(302,23,d['Capture button'],20,d[taps]+' ✓')
+        for name in ('Start recording','Stop and save','Record now'):
+            test(306,23,d[name],20,d['Capture']+' · '+d[taps])
     for label in ('Enable module','Starting'):
         test(372-66+16-28-measure(d[label].encode(),20),23,d['Start recording'],12)
     for action in ('Start recording','Stop and save','Record now'):
@@ -116,7 +147,7 @@ for f in sorted((root/'lang').glob('*.json')):
         for key in (d['Capture'],'+','++',combo):
             for seconds in ('0.5','1','1.5','2','2.5','3'):
                 test(372-38-28,23,d[action],20,key+' · '+d['{n} s'].replace('{n}',seconds))
-    setting('Recording visibility','5 / 6')
+    submenu('Recording visibility','5 / 6')
     for k in ('Other overlays','Recorded badge','Volume bar','Quick settings','Power menu'):
         for option in ('On','Off'): setting(k,d[option])
     setting('Max resolution','1080p')
@@ -127,11 +158,9 @@ for f in sorted((root/'lang').glob('*.json')):
     for suffix in ('',' · '+d['Estimating…'],' · 123:45:59'):
         test(331,18,d['Free space'],19,'1999.99 GiB'+suffix)
     setting('File format','.mp4')
-    for mode in ('Disabled','Double tap','Triple tap'):
-        test(331,23,d['Save replay with Capture'],20,d[mode])
     test(296,16,d['System action unavailable'],16)
     test(331,17,d['Wait for recording and saving to finish'],17)
-    for k in ('Recordings','Video details','File naming','Recording settings','Visuals and haptics','Record shortcut'):
+    for k in ('Recordings','Video details','File naming','Recording settings','Visuals and haptics','Shortcuts'):
         test(181,26,d[k])
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
@@ -156,13 +185,13 @@ for f in sorted((root/'lang').glob('*.json')):
     test(280-measure(b'400 ms',16),16,d['Tap interval'])
     test(350,15,d['Longer intervals delay screenshots'])
     test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d['Preview'])
-    # Feedback items reserve the right value first (SettingItem), then fit
-    # the title (AutoRow). Require both to fit without shrinking or scrolling.
+    # Preserve compact feedback labels and check the arrow column separately.
     def feedback_row(key,value):
         lw=measure(d[key].encode(),23)
         rw=measure(value.encode(),20)
         assert rw<=200 and lw+rw<=322,(code,key,d[key],value,lw,rw)
-        setting(key,value)
+        if key=='Trigger mode': setting(key,value)
+        else: submenu(key,value)
     def feedback_bar(key,value):
         room=280-measure(value.encode(),16)
         assert measure(d[key].encode(),16)<=room,(code,d[key],value,room)
@@ -201,9 +230,11 @@ for f in sorted((root/'lang').glob('*.json')):
     for v in ('Off','Top left','Top center','Top right','Bottom left','Bottom center','Bottom right'):
         feedback_bar('Recording badge',d[v])
     for k in ('Start','End','Length','Range'):
-        for j in ('Standard','Compact','Full'):setting('File naming',d[k]+' · '+d[j])
+        for j in ('Standard','Compact','Full'):submenu('File naming',d[k]+' · '+d[j])
     for k in ('Start time','End time'):test(331,19,d[k],19,'2026-12-19  23:59:59')
     test(331,44,'1234:59:59',19,'1999.99 GiB')
+    test(331-34,44,'1234:59:59',19,'1999.99 GiB')
+    test(331,18,d['Live video'],19,'1080p · — FPS')
     test(331,22,d["File format"],20,".mp4")
     for k in ('High','Medium','Low'):test(331,18,d['Video format'],19,'1080p · 60 FPS · '+d[k])
     for k in ('Split','Copy'):

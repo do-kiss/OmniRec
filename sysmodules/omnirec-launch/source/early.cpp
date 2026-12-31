@@ -120,7 +120,7 @@ extern "C" void PrepareBootMapping(FsFileSystem *sd) {
     MappingResult result=n==0?MappingInactive:MappingReadError;
     if(n>0 && omnirec::ini::decode({ini,size_t(n)},config)) {
         result=MappingInactive;
-        if(omnirec::blockCapture(config.recording.config))
+        if(config.recording.bindings.usesCapture())
             result=candidate.preload([sd](const char *file,void *buf,size_t cap){
                 return readBootFile(sd,file,buf,cap);
             });

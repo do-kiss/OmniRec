@@ -47,7 +47,7 @@ static void menuHeartbeat(bool fast=false) {
     }
     const auto scene=packet&15;
     const bool saving=scene>=5 && scene<=8;
-    sendMenuPixels=(scene==0 || scene==1 || scene==2 || scene==4) && (packet&0x80000000u);
+    sendMenuPixels=(scene==0 || scene==1 || scene==2 || scene==3 || scene==4) && (packet&0x80000000u);
     if(sendMenuPixels) packet&=0x7fffffffu;
     if(!saveStart && saving && (packet&0x80000000u)) saveStart=now;
     if(!saveStart) return;
@@ -87,11 +87,18 @@ static std::string shortcutHoldLabel(unsigned step) {
     if(!step || step>=std::size(seconds)) return tr("Off");
     return formatLabel("{n} s",seconds[step]);
 }
-static std::string recordingShortcut(u32 config) {
-    const auto mode=omnirec::shortcutMode(config);
-    if(!mode) return tr("No shortcut");
-    std::string keys=mode==omnirec::Capture?tr("Capture"):glyph(mode);
-    return keys+" · "+shortcutHoldLabel(omnirec::holdStep(config));
+namespace hot=omnirec::shortcut;
+static std::string keyLabel(hot::Binding b) {
+    if(!b.enabled()) return tr("Off");
+    std::string keys=b.capture()?tr("Capture"):glyph(b.key);
+    if(b.trigger==hot::Long) return keys+" · "+shortcutHoldLabel(b.step);
+    if(b.capture()) return keys+" · "+tr(b.taps==2?"Double tap":"Triple tap");
+    return keys;
+}
+static std::string recordingShortcut(u32 config,u8 status) {
+    const auto key=omnirec::modeOf(config),step=omnirec::holdStep(config);
+    if(!key) return tr("No shortcut");
+    return keyLabel({u8(key),step?hot::Long:hot::Tap,u8(step),u8(status&3)});
 }
 static u32 entryKeys() {
     u32 bits=0;
@@ -194,13 +201,16 @@ public:
     explicit Frame(const std::string& title,const std::string& detail={}):HeaderOverlayFrame(97) {
         setPageHeader(this,title,detail);
     }
-    void draw(Renderer *r) override {
+    void drawBase(Renderer *r) {
         menuHeartbeat();
         // Only home and history have a page switch in the footer.
         ult::hasNextPageButton.store(false);
         ult::nextPageWidth.store(0);
         ult::noClickableItems.store(false);
         HeaderOverlayFrame::draw(r);
+    }
+    void draw(Renderer *r) override {
+        drawBase(r);
         drawPageSave(r);
         submitMenu(r);
     }
@@ -345,10 +355,6 @@ static const char* deletionBlock(const hist::Recording& entry) {
 #include "history_ui.hpp"
 
 static bool sendSettings(u64 request,u32 &rc) {
-    if(omnirec::effective(u32(request),tsl::cfg::launchCombo,entryKeys())!=u32(request)) {
-        rc=4;
-        return true;
-    }
     if(serviceIsActive(&server)) {
         if(R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) return true;
         serviceClose(&server);
@@ -357,150 +363,6 @@ static bool sendSettings(u64 request,u32 &rc) {
     rc=0;
     return omnirec::ini::saveRecording(request);
 }
-class Shortcuts : public tsl::Gui {
-    u32 &config;
-    Item *selected=nullptr;
-    Heading *hint=nullptr;
-    List *list=nullptr;
-    Item *captureRow=nullptr;
-    Item *replayRow=nullptr;
-    u8 &captureStatus, &gapStep;
-    using GapBar=LocalBar<tsl::elm::NamedStepTrackBarV2>;
-    GapBar *gapBar=nullptr;
-    tsl::elm::CustomDrawer *gapNote=nullptr;
-    std::vector<std::string> intervals;
-    void syncGap(unsigned mode,int index) {
-        if(!mode) {
-            if(gapBar) {
-                list->removeItem(gapBar);
-                list->removeItem(gapNote);
-                gapBar=nullptr;
-                gapNote=nullptr;
-            }
-            return;
-        }
-        if(gapBar) return;
-        if(intervals.empty()) {
-            for(unsigned i=0;i<=omnirec::GapMaxStep;i++)
-                intervals.push_back(std::to_string(omnirec::gapMs(i))+" ms");
-        }
-        gapBar=new GapBar(tr("Tap interval"),"",intervals,nullptr,nullptr,{},"",true,true);
-        gapBar->setValueAndIndex(gapStep);
-        gapBar->setSimpleCallback([this](s16 step,s16) {
-            if(!gapBar || !gapBar->isFinalUpdate() || step==gapStep) return;
-            u32 rc=0;
-            if(!sendSettings(omnirec::tapGapRequest(config,step),rc) || rc) {
-                gapBar->setValueAndIndex(gapStep);
-                hint->error(rc==1?tr("Stop recording first"):tr("Could not save. Try again"));
-                return;
-            }
-            gapStep=step;
-            updateHint();
-        });
-        gapNote=new tsl::elm::CustomDrawer([since=uiTime()](Renderer *r,s32 x,s32 y,s32 w,s32){
-            auto line=layout::fit(r,tr("Longer intervals delay screenshots"),int(w)-32,15,15);
-            paintLine(r,line,x+16,y+18,Renderer::a(tsl::style::color::ColorDescription),since);
-        });
-        list->addItem(gapBar,0,index);
-        list->addItem(gapNote,30,index<0?-1:index+1);
-    }
-    void updateHint() {
-        hint->setText(tr("System button"));
-        if(!captureRow || omnirec::modeOf(config)!=omnirec::Capture) {
-            syncGap(0,-1);
-            if(replayRow) list->removeItem(replayRow);
-            replayRow=nullptr;
-            return;
-        }
-        if(captureStatus&4) hint->error(tr("System action unavailable"));
-        const unsigned mode=(captureStatus&3)%3;
-        const char *names[]={"Disabled","Double tap","Triple tap"};
-        if(replayRow) {
-            replayRow->setValue(tr(names[mode]));
-            const int index=list->getIndexInList(replayRow);
-            syncGap(mode,index<0?-1:index+1);
-            return;
-        }
-        replayRow=new AutoRow<SettingItem>(tr("Save replay with Capture"),tr(names[mode]));
-        replayRow->setClickListener([this](u64 buttons) {
-            if(!(buttons&HidNpadButton_A)) return false;
-            const unsigned next=((captureStatus&3)+1)%3;
-            u32 rc=0;
-            if(!sendSettings(omnirec::replayRequest(config,next),rc) || rc) {
-                hint->error(rc==5?tr("System action unavailable"):rc==1?tr("Stop recording first"):tr("Could not save. Try again"));
-                return true;
-            }
-            captureStatus=next;
-            updateHint();
-            return true;
-        });
-        const int index=list->getIndexInList(captureRow);
-        list->addItem(replayRow,0,index<0?-1:index+1);
-        syncGap(mode,index<0?-1:index+2);
-    }
-    bool save(u32 raw) {
-        u32 rc=0;
-        if(!sendSettings(raw,rc) || rc) {
-            hint->error(rc==1?tr("Stop recording first"):rc==4?tr("Shortcut already in use"):rc==5?tr("System action unavailable"):tr("Could not save. Try again"));
-            return false;
-        }
-        config=raw;
-        captureStatus&=3;
-        updateHint();
-        return true;
-    }
-public:
-    Shortcuts(u32 &current,u8 &status,u8 &step):config(current),captureStatus(status),gapStep(step) {}
-    tsl::elm::Element *createUI() override {
-        auto frame=new Frame(tr("Record shortcut"));
-        list=new List();
-        list->addItem(new Heading(tr("Shortcut activation")));
-        std::vector<std::string> steps;
-        for(unsigned i=0;i<=6;++i) steps.push_back(shortcutHoldLabel(i));
-        auto bar=new LocalBar<tsl::elm::NamedStepTrackBarV2>(tr("Hold time"),"",steps,
-            nullptr,nullptr,{},"",true,true);
-        bar->setValueAndIndex(omnirec::holdStep(config));
-        bar->setSimpleCallback([this,bar](s16 step,s16) {
-            if(!bar->isFinalUpdate()) return;
-            const auto next=omnirec::withHoldStep(config,step);
-            if(next!=config && !save(next)) bar->setValueAndIndex(omnirec::holdStep(config));
-        });
-        list->addItem(bar);
-        hint=new Heading(tr("System button"));
-        list->addItem(hint);
-        const u32 blocked=reserved();
-        auto add=[&](unsigned n) {
-            if(blocked&(1u<<n)) return;
-            auto item=new AutoRow<Item>(glyph(n));
-            if(n==omnirec::Capture) captureRow=item;
-            item->setRadioSelector();
-            if(n==omnirec::modeOf(config)) {
-                selected=item;
-                item->setValue(ult::CHECKMARK_SYMBOL);
-            }
-            item->setClickListener([this,n,item](u64 b) {
-                if(!(b&HidNpadButton_A)) return false;
-                if(reserved()&(1u<<n)) { hint->error(tr("Shortcut already in use")); return true; }
-                if(!save(omnirec::withMode(config,n))) return true;
-                if(selected) selected->setValue("");
-                selected=item;
-                item->setValue(ult::CHECKMARK_SYMBOL);
-                return true;
-            });
-            list->addItem(item);
-        };
-        add(omnirec::Capture);
-        updateHint();
-        list->addItem(new Heading(tr("Button combinations")));
-        for(unsigned n:{1u,6u,7u,8u,2u,9u,10u,11u,12u,13u,4u}) add(n);
-        for(unsigned n=14;n<=22;n++) add(n);
-        add(3);
-        for(unsigned n=23;n<omnirec::KeyCount;n++) add(n);
-        frame->setContent(list);
-        return frame;
-    }
-};
-
 #include "naming_ui.hpp"
 
 class VisibilityMenu : public tsl::Gui {
@@ -582,6 +444,7 @@ public:
 };
 using OpacityBar=DependentBar<tsl::elm::TrackBarV2,false>;
 #include "feedback_ui.hpp"
+#include "shortcuts_ui.hpp"
 class IndicatorsMenu : public tsl::Gui {
     u32 &config,&countAlpha;
     Heading *notice;
@@ -678,7 +541,8 @@ public:
     }
 };
 class Settings : public tsl::Gui {
-    Item *quality,*resolution,*rate,*sound,*combo,*naming,*format,*visibility;
+    Item *quality,*resolution,*rate,*sound,*naming,*format,*visibility;
+    hot::Set bindings{};
     bool mp4;
     u8 captureStatus,gapStep,layers,lastLayers=255;
     Heading *notice;
@@ -695,7 +559,6 @@ class Settings : public tsl::Gui {
         resolution->setValue(config&4?"1080p":"720p");
         rate->setValue(config&128?"30 FPS":"60 FPS");
         sound->setValue(config&8?tr("Off"):tr("On"));
-        combo->setValue(glyph(omnirec::shortcutMode(config)));
         notice->setText(tr("Recording and saving"));
     }
     void save(u32 raw,u32 nextCount=101,bool toggleFormat=false) {
@@ -719,13 +582,15 @@ public:
         auto frame=new Frame(tr("Recording settings"));
         auto list=new tsl::elm::List();
         auto row=[&](const char *title,unsigned id) {
-            auto item=new AutoRow<SettingItem>(title);
+            Item* item;
+            if(id==7 || id==9) item=new SubmenuRow(title);
+            else item=new AutoRow<SettingItem>(title);
             item->setClickListener([this,id](u64 buttons) {
                 if(!(buttons&HidNpadButton_A)) return false;
                 if(id==0) save((config&~3u)|((config&3)+1)%3);
                 if(id==1) save(config^4);
                 if(id==2) save(config^8);
-                if(id==3) tsl::changeTo<Shortcuts>(config,captureStatus,gapStep);
+                if(id==3) tsl::changeTo<Shortcuts>(config,bindings,captureStatus,gapStep);
                 if(id==4) save(config^128);
                 if(id==7) tsl::changeTo<NamingMenu>(config,mp4);
                 if(id==8) save(config,countAlpha,true);
@@ -744,12 +609,13 @@ public:
         visibility=row(tr("Recording visibility"),9);
         notice=new Heading(tr("Recording and saving"));
         list->addItem(notice);
-        combo=row(tr("Record shortcut"),3);
+        row(tr("Shortcuts"),3)->setValue(ult::DROPDOWN_SYMBOL);
+        row(tr("Visuals and haptics"),10)->setValue(ult::DROPDOWN_SYMBOL);
         naming=row(tr("File naming"),7);
         format=row(tr("File format"),8);
-        row(tr("Visuals and haptics"),10)->setValue(ult::DROPDOWN_SYMBOL);
         omnirec::ini::Config cfg{};
         const bool loaded=omnirec::ini::load<omnirec::ini::OverlayFile>(cfg);
+        if(loaded) bindings=cfg.recording.bindings;
         auto debugTitle=new Heading(tr("Debug"));
         list->addItem(debugTitle);
         auto logging=new AutoRow<tsl::elm::ToggleListItem>(tr("Runtime log"),loaded && cfg.logging,tr("On"),tr("Off"));
@@ -876,6 +742,69 @@ public:
         setBoundaries(getX(),getY(),getWidth(),48);
     }
 };
+class RecordingHeading : public HomeHeading {
+    tsl::Gui *owner;
+    Item *action;
+    unsigned shown=0;
+    enum Hint { None,Start,Cancel,Stop,Live,Paused };
+    Hint available=None,last=None;
+    int measured=0,font=16,end=0,underline=0;
+public:
+    omnirec::PauseGesture gesture{};
+    RecordingHeading(tsl::Gui *gui,Item *button)
+        :HomeHeading(tr("Recording")),owner(gui),action(button) {}
+    void sync(const omnirec::Info& info,bool enabled) {
+        available=!enabled?None:info.active==2?Cancel:!info.active?Start:
+                  !info.height?Stop:omnirec::paused(info)?Paused:Live;
+    }
+    unsigned advance(u64 down,u64 held,bool available,bool paused) {
+        if(shown!=showCount) { shown=showCount; gesture={}; }
+        if(!gesture.wasDown && !((held|down)&HidNpadButton_X)) return 0;
+        const bool single=!(held&ALL_KEYS_MASK&~u64(HidNpadButton_X));
+        return gesture.update(ult::nowNs(),down&HidNpadButton_X,held&HidNpadButton_X,
+                              available && single,paused);
+    }
+    void draw(Renderer* r) override {
+        const bool focused=owner->getFocusedElement()==action;
+        const auto hint=focused && !action->isLocked && !saveStart?available:None;
+        if(hint!=last || measured!=getWidth()) {
+            last=hint;
+            measured=getWidth();
+            std::string title=tr("Recording");
+            const char *xHint=hint==Live?tr("Hold  to pause"):hint==Paused?tr("Hold  to resume"):nullptr;
+            if(hint!=None) {
+                title+="  ";
+                title+=tr(hint==Start?"Hold  to start":hint==Cancel?"Hold  to cancel":"Hold  to stop");
+                if(xHint) { title+="  "; title+=xHint; }
+            }
+            auto line=layout::fit(r,title,measured-24,16,14);
+            if(line.overflow) {
+                // Keep both actions visible on wider system fonts.
+                constexpr char divider[]="  ";
+                for(auto pos=title.find(divider);pos!=std::string::npos;pos=title.find(divider,pos+1))
+                    title.replace(pos,sizeof(divider)-1,ult::DIVIDER_SYMBOL);
+                line=layout::fit(r,title,measured-24,16,13);
+            }
+            setText(title);
+            font=line.overflow?0:line.font;
+            end=line.width;
+            underline=xHint && font?layout::width(r,xHint,font):0;
+        }
+        if(!font) return HomeHeading::draw(r);
+        if(font==16) CategoryHeader::draw(r);
+        else {
+            const int y=getBottomBound()-16;
+            r->drawRect(getX()+7,y-17,4,22,Renderer::a(tsl::headerSeparatorColor));
+            r->drawStringWithColoredSections(getText(),false,tsl::s_dividerSpecialChars,
+                getX()+21,y,font,tsl::headerTextColor,tsl::textSeparatorColor);
+        }
+        // Keep the stop button's fill exclusive to A. Underline only the X hint.
+        if(!underline || shown!=showCount || !gesture.hold.command) return;
+        const int fill=int(underline*gesture.hold.fill);
+        if(fill>0) r->drawRect(getX()+21+end-underline,getBottomBound()-10,fill,3,
+                               Renderer::a(tsl::Color(15,11,3,15)));
+    }
+};
 static bool running(u64 tid) {
     u64 pid=0;
     return R_SUCCEEDED(pmdmntGetProcessId(&pid,tid)) && pid;
@@ -990,6 +919,8 @@ public:
 
 class Menu : public tsl::Gui {
     RecordButton *action;
+    RecordingHeading *recordTitle;
+    menuCard::TimerIcon timerIcon;
     Item *options;
     AutoStartToggleListItem *module=nullptr;
     std::string moduleName,liveVersion,updateStatus;
@@ -1262,9 +1193,12 @@ class Menu : public tsl::Gui {
         using namespace tsl::style::color;
         const bool banner=messageError && !message.empty() && armGetSystemTick()<noticeUntil;
         const bool animating=drawAnimation(r,x+w/2,y+102,banner);
+        if(animating) timerIcon={};
         if(animating && !banner) return;
         const bool display=showSnapshot();
         const bool recording=display && info.active==1;
+        const bool paused=recording && omnirec::paused(info);
+        const auto amber=tsl::Color(menuCard::PauseAmber);
         auto paint=[&](const layout::Line& f,int left,int baseline,tsl::Color ink) {
             paintLine(r,f,x+left,y+baseline,Renderer::a(ink));
         };
@@ -1299,10 +1233,15 @@ class Menu : public tsl::Gui {
                 noticeUntil=std::max<u64>(noticeUntil,armNsToTicks(readUntil*1000000ULL));
         }
         paintLine(r,statusLine,x+16+dx,y+29,
-                  Renderer::a(fault?errorInk():recording?ColorHighlight:ColorText),since);
+                  Renderer::a(fault?errorInk():paused?amber:
+                              recording?ColorHighlight:ColorText),since);
         if(animating) return;
-        const auto headline=layout::row(r,duration(display?info.seconds:0),display?sizeText(info.total):"",w-32,44,19);
-        paint(headline.left,16,83,ColorText);
+        const bool live=recording && info.height;
+        const int inset=live?34:0;
+        const auto headline=layout::row(r,duration(display?info.seconds:0),display?sizeText(info.total):"",w-32-inset,44,19);
+        const int phase=timerIcon.phase(live?(paused?3:1):0,showCount,now);
+        if(live) timerIcon.draw(r,x+28,y+83-headline.left.font*3/8,phase);
+        paint(headline.left,16+inset,83,paused?amber:ColorText);
         paint(headline.right,w-16-headline.right.width,80,ColorDescription);
         auto metric=[&](int top,const char *name,const std::string &value) {
             const auto line=layout::row(r,name,value,w-32,18,19);
@@ -1311,7 +1250,8 @@ class Menu : public tsl::Gui {
         };
         char profile[64]={};
         if(display) {
-            if(info.height) snprintf(profile,sizeof profile,"%up · %u.%u FPS",info.height,info.fps10/10,info.fps10%10);
+            if(paused) snprintf(profile,sizeof profile,"%up · — FPS",info.height?info.height:omnirec::resolution(info.config));
+            else if(info.height) snprintf(profile,sizeof profile,"%up · %u.%u FPS",info.height,info.fps10/10,info.fps10%10);
             else snprintf(profile,sizeof profile,"%up · %u FPS · %s",omnirec::resolution(info.config),omnirec::fps(info.config),tr(qualities[info.config&3]));
         }
         metric(121,recording?tr("Live video"):tr("Video format"),display?profile:"—");
@@ -1336,8 +1276,9 @@ public:
         frame->setHeader(new tsl::elm::CustomDrawer(drawBrand));
         auto list=new tsl::elm::List();
         list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),205);
-        list->addItem(new HomeHeading(tr("Recording  Hold ")));
         action=new RecordButton();
+        recordTitle=new RecordingHeading(this,action);
+        list->addItem(recordTitle);
         action->setClickListener([this](u64 b) {
             if(!(b&HidNpadButton_A)) return false;
             if(!online || !info.enabled || saveStart || requestPending) return true;
@@ -1347,6 +1288,7 @@ public:
             const u32 routedCommand=command|(source<<8);
             const bool ok=R_SUCCEEDED(serviceDispatchIn(&server,28,routedCommand));
             requestPending=ok && command==1;
+            if(requestPending) recordTitle->sync(info,false);
             if(ok) {
                 message=tr("Request sent");
                 messageError=false;
@@ -1376,14 +1318,14 @@ public:
             if(online && info.active) {
                 notice(tr("Wait for recording and saving to finish"));
             } else if(online) {
-                tsl::changeTo<Settings>(info.config,info.countdownAlpha,bool(info.videoFlags&1),info.captureStatus,info.gapStep,u8(info.videoFlags>>1));
+                tsl::changeTo<Settings>(info.config,info.countdownAlpha,bool(info.videoFlags&1),info.captureStatus,info.gapStep,u8((info.videoFlags>>1)&omnirec::AllLayers));
             } else if(!starting && coreAbsent()) {
                 omnirec::ini::Config cfg{};
                 if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) {
                     notice(tr("Cannot read settings"));
                 } else {
-                    const u32 raw=omnirec::effective(cfg.recording.config,tsl::cfg::launchCombo,entryKeys());
-                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4,cfg.recording.replay,cfg.recording.gapStep,cfg.recording.layers);
+                    const u32 raw=cfg.recording.config;
+                    tsl::changeTo<Settings>(raw,cfg.recording.countdownAlpha,cfg.recording.mp4,0,cfg.recording.gapStep,cfg.recording.layers);
                 }
             } else notice(starting?tr("Starting module…"):tr("Cannot read status"));
             return true;
@@ -1424,6 +1366,22 @@ public:
     }
     bool handleInput(u64 down,u64 held,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
         const bool focused=getFocusedElement()==action;
+        const bool canPause=focused && !action->touchHeld() && !action->isTouchHolding() &&
+                            online && info.enabled && info.active==1 && info.height && !saveStart && !requestPending;
+        const u32 pauseAction=recordTitle->advance(down,held,canPause,omnirec::paused(info));
+        if(pauseAction) {
+            // A shortcut may have changed state during the hold. Verify only on
+            // completion, never poll the recorder per frame while X is held.
+            if(refreshForInput() && online && info.enabled && info.active==1 && info.height &&
+               omnirec::paused(info)==(pauseAction==omnirec::ResumeRecording)) {
+                if(R_FAILED(serviceDispatchIn(&server,28,pauseAction))) notice(tr("Module connection failed"));
+                else {
+                    noticeUntil=0;
+                    next=armGetSystemTick()+armNsToTicks(120000000);
+                }
+            }
+            return true;
+        }
         const bool firstTouch=action->isTouchHolding() && !action->touchHeld();
         bool accepted=true;
         if(focused && ((down&KEY_A) || firstTouch)) {
@@ -1435,7 +1393,7 @@ public:
         // Advance even on rejection so a held touch cannot become a fresh press.
         const unsigned command=accepted && online && info.enabled && !saveStart && !requestPending
                               ? (info.active==2?4:info.active?2:1) : 0;
-        if(action->advance(down,held,focused,command) || !accepted) return true;
+        if(action->advance(down,held,focused,command) || !accepted || recordTitle->gesture.hold.command) return true;
         const bool tapped=ult::simulatedNextPage.exchange(false);
         if(!tapped && (!(down&KEY_RIGHT) || (held&~u64(KEY_RIGHT)&ALL_KEYS_MASK))) return false;
         if(!refreshForInput()) return true;
@@ -1447,7 +1405,7 @@ public:
         return true;
     }
     void update() override {
-        const bool wasSaving=saveStart!=0;
+        const bool wasSaving=saveStart!=0,wasPaused=(packet&15)==3;
         menuHeartbeat(info.active!=0);
         if(saveStart) {
             if(!confirmed) lockSaving();
@@ -1458,7 +1416,7 @@ public:
             }
             return;
         }
-        if(wasSaving) next=0;
+        if(wasSaving || wasPaused!=((packet&15)==3)) next=0;
         if(online && info.active==2) {
             if((packet&15)>=11) return;
             next=0;
@@ -1509,6 +1467,7 @@ public:
         refreshModule();
         const unsigned seconds=omnirec::countdown(info.config);
         const std::string start=seconds?tr("Start recording"):tr("Record now");
+        recordTitle->sync(info,enabled && !requestPending);
         action->isLocked=!enabled;
         options->isLocked=starting || (online?bool(info.active):!absent);
         action->clearTextColor();
@@ -1516,7 +1475,7 @@ public:
                      info.active==2?RecordButton::Icon::None:RecordButton::Icon::Stop;
         action->setText(!enabled?tr("Start recording"):online&&info.active==2?tr("Cancel countdown"):online&&info.active?tr("Stop and save"):start);
         const bool disabled=!starting && (absent || (online && !info.enabled));
-        action->setValue(enabled && info.active==2?"":enabled?recordingShortcut(info.config):
+        action->setValue(enabled && info.active==2?"":enabled?recordingShortcut(info.config,info.captureStatus):
                          disabled?tr("Enable module"):starting?tr("Starting"):"",!disabled);
         if(disabled) action->setValueColor(tsl::Color(15,3,4,15));
         else action->clearValueColor();

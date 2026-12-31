@@ -48,10 +48,10 @@ void check() {
         files[omnirec::ini::file]=ini;
         PrepareBootMapping(&sd);
     };
-    config.recording.config=omnirec::withMode(omnirec::Default,2);
+    for(auto& b:config.recording.bindings.action) b.trigger=omnirec::shortcut::Off;
     prepare();
     assert(!bootHid && preloadResult==MappingInactive);
-    config.recording.config=omnirec::Default;
+    config.recording.bindings.action[1]={omnirec::Capture,omnirec::shortcut::Tap,3,2};
     files.begin()->second.pop_back();
     prepare();
     assert(!bootHid && preloadResult==MappingReadError);

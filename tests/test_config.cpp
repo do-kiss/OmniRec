@@ -18,7 +18,15 @@ int main() {
         raw=withTransparency(withCountdown(raw,i%6),i%101);
         raw=withPosition(withHoldStep(raw,i%7),(i/7)%6);
         raw=withNaming(raw,(i%12)|((i/12%2)*names::NoPrefix));
-        Config input{{raw,(i/6)%101,bool(i%3),uint8_t(i%3),uint8_t(i%31)},bool(i%2)},out{};
+        Config input{{raw,(i/6)%101,bool(i%3),uint8_t(i%31)},bool(i%2)},out{};
+        auto& keys=input.recording.bindings;
+        for(unsigned j=0;j<3;++j) {
+            auto b=shortcut::Binding{uint8_t(1+(i+11*j)%(KeyCount-1)),uint8_t((i/7+j)%3),
+                                     uint8_t(1+(i/3+j)%6),uint8_t(2+(i+j)%2)};
+            assert(keys.resolve(j,b,0));
+            keys.action[j]=b;
+        }
+        input.recording.config=showRecord(raw,keys.action[0]);
         input.logging=bool(i%3);
         input.rightTime=i&2;
         input.recording.layers=i&AllLayers;
@@ -37,11 +45,34 @@ int main() {
         assert(input.recording.config==out.recording.config);
         assert(input.recording.countdownAlpha==out.recording.countdownAlpha);
         assert(input.recording.mp4==out.recording.mp4 && input.recording.layers==out.recording.layers);
-        assert(input.recording.replay==out.recording.replay);
+        assert(keys.pack()==out.recording.bindings.pack());
         assert(input.recording.gapStep==out.recording.gapStep);
         assert(input.rightTime==out.rightTime);
         assert(input.showNames==out.showNames && input.logging==out.logging);
     }
+    // Longest labels, three long combinations, and custom controller
+    // feedback must still fit the 1 KiB INI buffer on every device.
+    Config large{};
+    auto &prefs=large.recording;
+    prefs.config=withMode(withPosition(withTransparency(withNaming(Default|4|8|256,9|128),100),4),30);
+    prefs.layers=0; prefs.countdownAlpha=100;
+    prefs.bindings={{{30,shortcut::Long,6,3},{6,shortcut::Long,6,3},{16,shortcut::Long,6,2}}}; large.rightTime=true;
+    for(auto& e:large.controller.scenes) e={feedback::Triple,100,feedback::Heart,5,15,4};
+    large.controller.scenes[feedback::Running]={feedback::Silent,100,feedback::Heart,1,15,4};
+    large.controller.scenes[feedback::Countdown]={feedback::Triple,100,feedback::Heart,1,15,4,feedback::EachSecond};
+    assert(encode(large,buffer,sizeof buffer));
+    Config old{};
+    std::string legacy(buffer);
+    auto pos=legacy.find("record =");
+    assert(pos!=std::string::npos);
+    legacy.replace(pos,legacy.find("\n\n",pos)-pos,"buttons = CAPTURE\nhold_ms = 1500\nreplay = double\ntap_interval_ms = 180");
+    assert(decode(legacy,old) && old.recording.bindings.pack()==shortcut::Set{}.pack());
+    legacy.insert(legacy.find("\n\n",pos),"\npause_buttons = LS+RS\npause_hold_ms = 2000");
+    assert(decode(legacy,old) && old.recording.bindings.action[1].key==3 && old.recording.bindings.action[2].taps==2);
+    shortcut::Binding b;
+    for(auto bad:{"unknown,tap,500,2","CAPTURE,hold,0,2","off,tap,500,2","CAPTURE,x,500,3",
+                  "CAPTURE,hold,1000,4","CAPTURE,hold,1200,2","CAPTURE,hold,1000,","LS+RS,hold,500,2,3"})
+        assert(!readBinding(bad,b));
     // Fresh SD install: the language directory exists but there is no INI.
     fs::create_directories(OMNI_CONFIG_DIR "/lang");
     Config first{};
@@ -59,9 +90,18 @@ int main() {
     Config disk{};
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==Default &&
            disk.recording.countdownAlpha==DefaultCountdownAlpha);
-    assert(shortcutMode(disk.recording.config)==Capture && disk.recording.replay==1 &&
-           gapMs(disk.recording.gapStep)==180);
-    assert(!disk.logging);
+    assert(modeOf(disk.recording.config)==Capture && holdStep(disk.recording.config)==3 && !disk.logging &&
+           disk.recording.bindings.pack()==shortcut::Set{}.pack() && gapMs(disk.recording.gapStep)==180);
+    auto selection=shortcut::Set{}.exchanged(0,1);
+    selection.action[1]={30,shortcut::Long,6,3};
+    assert(saveRecording(shortcut::request(selection)));
+    auto bad=selection;
+    bad.action[1]=bad.action[0];
+    assert(!saveRecording(shortcut::request(bad)));
+    assert(!saveRecording(shortcut::request(selection)|(1ull<<40)));
+    assert(saveRecording(formatRequest(Default,true)));
+    assert(readConfig<OverlayFile>(disk) && disk.recording.bindings.pack()==selection.pack() && disk.recording.mp4);
+    assert(!holdStep(disk.recording.config) && modeOf(disk.recording.config)==Capture);
     feedback::Effect previousLed{};
     assert(readEffect("short,75,single,2",feedback::Start,previousLed));
     assert(previousLed.brightness==10 && previousLed.speed==2);
@@ -93,10 +133,10 @@ int main() {
     assert(change<OverlayFile>(&previous,nullptr));
     assert(loadHistory(mode,rightTime) && mode);
     assert(readConfig<OverlayFile>(disk) && disk.recording.config==previous.config);
-    assert(disk.recording.replay==1 && gapMs(disk.recording.gapStep)==180);
+    assert(disk.recording.bindings.pack()==shortcut::Set{}.pack() && gapMs(disk.recording.gapStep)==180);
     assert(saveRecording(tapGapRequest(previous.config,30)));
     assert(!saveRecording(tapGapRequest(previous.config,31)));
-    assert(saveRecording(replayRequest(previous.config,2)));
+    assert(saveRecording(shortcut::request(selection)));
     assert(!saveRecording(uint64_t(4)<<48|previous.config));
     assert(disk.recording.layers==DefaultLayers && DefaultLayers==59);
     assert(saveRecording(layerRequest(previous.config,VideoLayer::Badge,true)));
@@ -105,7 +145,7 @@ int main() {
     assert(saveRecording(updateRequest(withCountdown(Default,5),42)));
     assert(saveRecording(withCountdown(Default,1)));
     assert(readConfig<OverlayFile>(disk) && disk.showNames && disk.rightTime && disk.logging && disk.recording.countdownAlpha==42 &&
-           countdown(disk.recording.config)==1 && disk.recording.mp4 && disk.recording.replay==2 && disk.recording.gapStep==30 && disk.recording.layers==(AllLayers^layerBit(VideoLayer::Overlays)));
+           countdown(disk.recording.config)==1 && disk.recording.mp4 && disk.recording.bindings.pack()==selection.pack() && disk.recording.gapStep==30 && disk.recording.layers==(AllLayers^layerBit(VideoLayer::Overlays)));
     assert(saveRecording(formatRequest(disk.recording.config,false)));
     assert(readConfig<OverlayFile>(disk) && !disk.recording.mp4 && disk.recording.countdownAlpha==42);
     const feedback::Effect expected{feedback::Double,73,feedback::Breathe,4,7,4};

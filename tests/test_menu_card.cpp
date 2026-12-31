@@ -20,16 +20,23 @@ void operator delete[](void* p) noexcept {
 void operator delete[](void* p,size_t) noexcept { ::operator delete[](p); }
 namespace tsl {
 struct Color {
-    unsigned a;
-    explicit Color(uint16_t packed):a(packed>>12){}
+    unsigned a,raw;
+    explicit Color(uint16_t packed):a(packed>>12),raw(packed){}
 };
 namespace gfx {
 struct Renderer {
     unsigned pixels=0;
     int minY=0;
+    bool icon=false;
+    unsigned center=0,bar=0;
     static Color a(Color c){return c;}
     void setPixelBlendSrc(int x,int y,Color c) {
         assert(x>=0 && x<420 && y>=minY && y<205 && c.a<=15);
+        if(icon) {
+            assert(x>=15 && x<41 && y>=54 && y<80);
+            if(x==28 && y==67) center=c.raw;
+            if(x==33 && y==67) bar=c.raw;
+        }
         pixels++;
     }
 };
@@ -57,6 +64,26 @@ int main() {
             assert(pixels[center]==0xf33f && pixels[pixelIndex(210,(int)parked.cy)]);
         }
         puts("Six white-dot destinations, waiting and live capsule alignment OK");
+    }
+    {
+        using namespace menuCard;
+        TimerIcon timer;
+        assert(timer.phase(1,1,100)==0 && timer.phase(3,1,200)==0);
+        assert(timer.phase(3,1,290)==90 && timer.phase(1,1,290)==90);
+        assert(timer.phase(1,1,380)==0);
+        assert(timer.phase(3,1,500)==0 && timer.phase(3,1,740)==PauseMs);
+        assert(timer.phase(1,1,800)==PauseMs && timer.phase(1,1,900)==140);
+        assert(timer.phase(3,2,910)==PauseMs); // reopen paused
+        assert(timer.phase(0,2,940)==0 && timer.phase(1,2,970)==0);
+        for(int ms=0;ms<=PauseMs;++ms) {
+            tsl::gfx::Renderer icon;
+            icon.icon=true;
+            TimerIcon::draw(&icon,28,67,ms);
+            assert(!framesAllocated && icon.pixels && icon.pixels<=26*26);
+            if(!ms) assert(icon.center==0xf33f);
+            if(ms==PauseMs) assert(!icon.center && icon.bar==PauseAmber);
+        }
+        puts("Timer icon: reversible pause, reopen, bounds and red/amber endpoints OK");
     }
     failAllocation=true;
     menuCard::draw(&r,210,102,5,72,560,0,20);

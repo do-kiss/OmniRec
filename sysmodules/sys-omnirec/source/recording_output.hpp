@@ -47,7 +47,9 @@ namespace ams::mitm::applet {
     /* the stream ended because of us or the client: drop the connection */
     void NetDropClient(const char *why);
 
-    void NetLogStats(const char *who);
+    // Called after the old encoder, audio and staging buffers are detached.
+    void RecordingStreamEnded();
+    void WaitForRecordingResume(u32 ms);
 
     /* v0.7 rate control: how much of the time since the last call the
      * sender spent writing to the network, in percent. Near 100 = the link

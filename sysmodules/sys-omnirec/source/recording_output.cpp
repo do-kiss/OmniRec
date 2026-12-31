@@ -19,6 +19,7 @@
 #include "omni_version.h"
 #include "capture_button.hpp"
 #include "hud_language.h"
+#include "launcher_protocol.h"
 #include "drain.hpp"
 #include "memory_donor.hpp"
 #include <algorithm>
@@ -414,6 +415,9 @@ namespace {
 constinit nxrec::Recorder rec{};
 constinit std::atomic<u64> audioSession{0};
 constinit os::SdkMutex mutex;
+// Single-consumer, in-process events. The producer and control loop must
+// never consume each other's notifications. The atomics own all state.
+constinit os::EventType commandWake{},resumeWake{};
 constinit std::atomic<bool> background{false};
 constinit std::atomic<u32> menuCommand{0};
 // The stop source owns the result, even if its display closes during I/O.
@@ -421,8 +425,13 @@ constinit std::atomic<bool> menuSave{false},menuWatching{false};
 constinit std::atomic<u64> lastControllerPoll{0};
 constinit std::atomic<u32> hudLanguage{0};
 constinit std::atomic<bool> active{false};
+// active owns the file (including while paused). suspended gates capture only.
+// Keep the clock frozen until the new stream has delivered an actual IDR.
+constinit std::atomic<bool> suspended{false};
+constinit std::atomic<u64> frozenMs{0};
+constinit std::atomic<u64> shortcutBits{omnirec::shortcut::Set{}.pack()};
+constinit std::atomic<bool> resumeQueued{false};
 constinit size_t sent=0;
-constinit std::atomic<u8> replayMode{1};
 constinit std::atomic<u8> gapStep{omnirec::DefaultGapStep};
 constinit bool captureFailed=false;
 constinit std::atomic<bool> useMp4{false};
@@ -433,6 +442,7 @@ constinit std::atomic<bool> keyRequest{false};
 constinit std::atomic<bool> dotWanted{false},dotLive{false},pending{false};
 constinit std::atomic<u64> firstFrameMs{0},stopUntil{0};
 constinit std::atomic<u32> finalSeconds{0},finishScene{0},finishStyle{0};
+constinit std::atomic<bool> finishPaused{false};
 constinit omnirec::CountdownClock deadline{};
 // Publish the original ring and its start tick together. The two clients
 // sample the same animation even when the user changes UI mid-transition.
@@ -518,12 +528,14 @@ void loadSettings() {
     settings=config.recording.config;
     useMp4=config.recording.mp4;
     recordedLayers=config.recording.layers;
-    replayMode=config.recording.replay;
+    shortcutBits=config.recording.bindings.pack();
     gapStep=config.recording.gapStep;
     countAlpha=config.recording.countdownAlpha;
 }
 u64 duration() {
-    return rec.sink.started ? armTicksToNs(armGetSystemTick()-rec.sink.started)/1000000000 : 0;
+    if(const auto cut=frozenMs.load()) return cut/1000;
+    const auto start=firstFrameMs.load(),now=nowMs();
+    return start && now>start ? (now-start)/1000 : 0;
 }
 alignas(os::ThreadStackAlignment) constinit u8 stack[16_KB];
 constinit os::ThreadType thread,writerThread;
@@ -534,11 +546,16 @@ void stop(const char *why) {
     finalSeconds=static_cast<u32>(elapsed);
     // Publish the pending state before disabling recording. The indicator
     // can keep spinning during a slow SD flush without taking this mutex.
+    // The capture clock remains frozen until the first resumed IDR.
+    finishPaused=frozenMs.load()!=0;
     finishStyle=(countAlpha.load()<<4)|(dotWanted?0u:0x80000000u);
     ::omnirec::feedback::notify();
     finishScene=5;
     stopUntil=UINT64_MAX;
     active=false;
+    suspended=false;
+    resumeQueued=false;
+    frozenMs=0;
     CloseMenuPlane();
     dotWanted=false;
     auto suppressed=Session::Suppressed;
@@ -593,6 +610,36 @@ void stop(const char *why) {
     finishScene=omnirec::resultScene(ok,rec.saved,why!=nullptr);
     stopUntil=nowMs()+5400; // allows time for the OVL to yield and the helper to start
     rec.sink.status(!ok?"Save failed":why?why:!named?"Saved · Rename failed":rec.saved?"Saved":"No frames");
+}
+// Called by the existing poll thread under the recorder lock. Don't wait
+// here for the producer: detaching its borrowed SD staging ring needs it too.
+void pauseControl(unsigned command) {
+    if(!active || !rec.opened) return;
+    if(command==omnirec::PauseRecording && !suspended) {
+        // The previous resume may have found the producer already running.
+        os::ClearEvent(&resumeWake);
+        suspended=true;
+        CloseMenuPlane();
+        resumeQueued=false;
+        if(!rec.suspend() || !rec.sink.periodicSync()) { stop("Write failed"); return; }
+        frozenMs=rec.mediaMs();
+        ::omnirec::feedback::notify();
+        rec.sink.status("Paused");
+        if(logging) LogLine("record: paused at_ms=%" PRIu64 " frames=%" PRIu64,rec.mediaMs(),rec.metrics.frames);
+    }
+    if(command==omnirec::ResumeRecording && suspended) resumeQueued=true;
+    // g_tx_net is cleared after the final NVENC fence, audio detach and
+    // stage drain. A quick resume must never accept the old stream's payload.
+    if(resumeQueued && !g_tx_net.load()) {
+        resumeQueued=false;
+        rec.pending={};
+        if(rec.soundEnabled) ++audioSession;
+        g_viewer_key_request=true;
+        rec.sink.status("Waiting for keyframe");
+        suspended=false;
+        if(rec.soundEnabled) WakeGameAudio();
+        os::SignalEvent(&resumeWake);
+    }
 }
 u64 cardFreeBytes() {
     s64 bytes=0;
@@ -730,29 +777,12 @@ void poll(void *) {
     }
     u64 checkAt=0,spaceAt=0,checkedMenu=0,mappingAt=0;
     for(;;) {
-        os::SleepThread(TimeSpan::FromMilliSeconds(pending?20:100));
+        // A pause/resume can only be accepted after the first frame. Keep the
+        // existing idle and countdown sleeps, and retain the maintenance timeout.
+        if(active.load()) os::TimedWaitEvent(&commandWake,TimeSpan::FromMilliSeconds(100));
+        else os::SleepThread(TimeSpan::FromMilliSeconds(pending?20:100));
         const u64 now=nowMs();
         pollUnload(now);
-        if(now>=mappingAt && background.load()) {
-            mappingAt=now+2000;
-            std::scoped_lock lk(mutex);
-            if(background && captureButton.needsPoll()) {
-                const bool wanted=captureButton.wantsMapping();
-                if(!captureButton.set(wanted,true) && wanted) {
-                    captureFailed=true;
-                    LogLine("capture: remap lost, returning to system actions");
-                }
-            }
-        }
-        if(now>=checkAt || (pending && now>=deadline.until(now))) {
-            checkAt=now+280;
-            // Pick up edits made from Ultrahand itself once the menu closes.
-            const auto hidden=menuUntil.load();
-            if(hidden>checkedMenu && now>=hidden) {
-                checkedMenu=hidden;
-                loadLaunchMask();
-            }
-        }
         // A crashed display client must not leave hotkeys enabled indefinitely.
         // Check PM only after a missing heartbeat, never while saving or recording.
         const auto beat=lastControllerPoll.load();
@@ -768,6 +798,10 @@ void poll(void *) {
             std::scoped_lock lk(mutex);
             if(active) stop(nullptr);
             continue;
+        }
+        if(command==omnirec::PauseRecording || command==omnirec::ResumeRecording || resumeQueued) {
+            std::scoped_lock lk(mutex);
+            pauseControl(command);
         }
         if((start || toggle) && !pending && !active && !g_tx_net.load()) {
             // A shortcut may start the first recording after a language change.
@@ -789,6 +823,27 @@ void poll(void *) {
             if(sound) WakeGameAudio();
 
             rec.sink.status("Preparing");
+        }
+        // Service a woken command before periodic HID/SD work.
+        if(now>=mappingAt && background.load()) {
+            mappingAt=now+2000;
+            std::scoped_lock lk(mutex);
+            if(background && captureButton.needsPoll()) {
+                const bool wanted=captureButton.wantsMapping();
+                if(!captureButton.set(wanted,true) && wanted) {
+                    captureFailed=true;
+                    LogLine("capture: remap lost, returning to system actions");
+                }
+            }
+        }
+        if(now>=checkAt || (pending && now>=deadline.until(now))) {
+            checkAt=now+280;
+            // Pick up edits made from Ultrahand itself once the menu closes.
+            const auto hidden=menuUntil.load();
+            if(hidden>checkedMenu && now>=hidden) {
+                checkedMenu=hidden;
+                loadLaunchMask();
+            }
         }
         if(pending) {
             // Serialize the last countdown tick with cancellation. Both the
@@ -827,6 +882,9 @@ void poll(void *) {
             available=freeNow;
             spaceAt=now+(active?3000:30000);
             if(available<=omnirec::Reserve && active) stop("SD error or low space");
+            else if(active && suspended) {
+                if(rec.sink.failed.load()) stop("Write failed");
+            }
             else if(active && rec.opened && !rec.sink.periodicSync()) stop("Write failed");
             else if(active && rec.opened) {
                 rec.checkGap(armTicksToNs(armGetSystemTick())/1000);
@@ -840,6 +898,8 @@ void LoadRecordingSettings() { loadSettings(); }
 void StartNet() {
     if(!g_net_armed) return;
     if(R_FAILED(os::CreateThread(&thread,poll,nullptr,stack,sizeof stack,ThreadBasePriority()))) return;
+    os::InitializeEvent(&commandWake,false,os::EventClearMode_AutoClear);
+    os::InitializeEvent(&resumeWake,false,os::EventClearMode_AutoClear);
     auto &sink=rec.sink;
     os::InitializeEvent(&sink.queued,false,os::EventClearMode_AutoClear);
     os::InitializeEvent(&sink.completed,false,os::EventClearMode_AutoClear);
@@ -853,15 +913,15 @@ void StartNet() {
     os::StartThread(&thread);
     NoteThread(&thread);
 }
-bool NetClientPresent() { return active.load(); }
+bool NetClientPresent() { return active.load() && !suspended.load(); }
 u64 GameAudioSession() {
-    if(!pending.load() && !active.load()) return 0;
+    if(!pending.load() && !NetClientPresent()) return 0;
     return settings.load()&8 ? 0 : audioSession.load();
 }
 u32 NetIp() { return 0; }
 bool NetSendBuffer(const void *data,size_t len,u64 capturedUs) {
     std::scoped_lock lk(mutex);
-    if(!active) return false;
+    if(!NetClientPresent()) return false;
     const bool wasWaiting=rec.waiting;
     const auto priorFrame=rec.metrics.lastFrameUs;
     const auto prevGaps=rec.metrics.gapCount;
@@ -882,6 +942,14 @@ bool NetSendBuffer(const void *data,size_t len,u64 capturedUs) {
         firstFrameMs=armTicksToNs(rec.sink.started)/1000000;
         dotWanted=!(current.load()&256);
     }
+    if(wasWaiting && !rec.waiting && rec.opened) {
+        if(const auto cut=frozenMs.load()) {
+            firstFrameMs=nowMs()-cut;
+            frozenMs=0;
+            ::omnirec::feedback::resumeRecording();
+            if(logging) LogLine("record: resumed at_ms=%" PRIu64 " part=%u",uint64_t(cut),rec.partIndex);
+        }
+    }
     if(!wasWaiting && rec.waiting) g_viewer_key_request=true;
     return true;
 }
@@ -889,9 +957,18 @@ bool NetPostAsync(const void *data,size_t len) {
     sent=len;
     return NetSendBuffer(data,len);
 }
-bool NetWaitAsync(size_t *out) { if(out) *out=sent; return active.load(); }
+bool NetWaitAsync(size_t *out) { if(out) *out=sent; return NetClientPresent(); }
 void NetDropClient(const char *) {}
-void NetLogStats(const char *) {}
+void RecordingStreamEnded() {
+    // Publish teardown before checking the request. Together with the reverse
+    // order in pauseControl, this covers both sides of a rapid resume race.
+    if(g_tx_net.exchange(false) && resumeQueued.load()) os::SignalEvent(&commandWake);
+}
+void WaitForRecordingResume(u32 ms) {
+    const auto timeout=TimeSpan::FromMilliSeconds(ms);
+    if(active.load()) os::TimedWaitEvent(&resumeWake,timeout);
+    else os::SleepThread(timeout);
+}
 bool RecordingRoom() {
     return rec.sink.room();
 }
@@ -926,7 +1003,7 @@ uint32_t setBackground(uint32_t enable) {
     if(enable && background.load()) return 0;
     if(backgroundBusy() || menuCommand.load()) return 1;
     // Session-only. The overlay owns the independent launcher boot flag.
-    const bool block=enable && blockCapture(effective(settings.load(),launchMask.load(),reservedKeys.load()));
+    const bool block=enable && shortcut::Set::unpack(shortcutBits.load()).usesCapture();
     // On boot the controllers can enumerate after the launcher starts.
     if(enable) LogSession(logging);
     captureFailed=false;
@@ -973,9 +1050,10 @@ Info snapshot() {
     Info i{};
     i.countdownAlpha=countAlpha.load();
     i.gapStep=gapStep.load();
-    i.videoFlags=useMp4.load() | (recordedLayers.load()<<1);
+    i.videoFlags=useMp4.load() | (recordedLayers.load()<<1) | (suspended?128:0);
     const bool waiting=captureButton.wantsMapping() && !captureButton.active();
-    i.captureStatus=replayMode.load() | ((captureFailed || waiting)?4:0);
+    const auto record=shortcutConfig().action[shortcut::Record];
+    i.captureStatus=(record.click()?record.taps:0) | ((captureFailed || waiting)?4:0);
     i.connections=ams::drain::connections.load();
     i.enabled=background.load();
     i.busy=backgroundBusy();
@@ -985,11 +1063,11 @@ Info snapshot() {
     i.total=rec.sink.previousBytes+i.bytes;
     i.seconds=pending?0:active?duration():elapsed;
     i.freeBytes=available;
-    i.config=omnirec::effective(settings.load(),launchMask.load(),reservedKeys.load());
+    i.config=showRecord(settings.load(),record);
     i.height=rec.opened?rec.height:0;
     i.fps10=rec.opened&&!rec.waiting?g_live_fps_x10.load():0;
     // Never replace countdown, live recording or the final save/error message.
-    const char *wait=i.active==1 && (!rec.opened || rec.waiting) ? CaptureWaitStatus() : nullptr;
+    const char *wait=i.active==1 && !suspended && (!rec.opened || rec.waiting) ? CaptureWaitStatus() : nullptr;
     if(wait) std::snprintf(i.status,sizeof i.status,"%s",wait);
     else std::memcpy(i.status,rec.sink.message,sizeof i.status);
     return i;
@@ -1006,7 +1084,6 @@ static unsigned probeControllerLight(unsigned slot) {
     return result;
 }
 uint32_t configure(uint64_t request) {
-    const uint32_t raw=uint32_t(request);
     using namespace ams;
     std::scoped_lock lk(mutex);
     if(drain::committed) return 3;
@@ -1046,25 +1123,34 @@ uint32_t configure(uint64_t request) {
         if(!on) LogEnable(false);
         return 0;
     }
-    Preferences prefs{raw,countAlpha.load(),useMp4.load(),replayMode.load(),gapStep.load(),recordedLayers.load()};
+    const auto saved=shortcut::Set::unpack(shortcutBits.load());
+    Preferences prefs{ams::mitm::applet::settings.load(),countAlpha.load(),useMp4.load(),
+                      gapStep.load(),recordedLayers.load(),saved};
     if(!applyUpdate(prefs,request)) return 2;
-    if(effective(raw,launchMask.load(),reservedKeys.load())!=raw) return 4;
+    if((request>>56)==shortcut::Option) {
+        const auto blocked=reservedKeys.load()|blockedBy(launchMask.load());
+        for(unsigned i=0;i<shortcut::Count;++i) {
+            const auto b=prefs.bindings.action[i];
+            if(b.enabled() && (blocked&(1u<<b.key)) && b.bits()!=saved.action[i].bits()) return 4;
+        }
+    }
     const bool previous=captureButton.wantsMapping();
-    if(!captureButton.set(background.load() && blockCapture(raw))) {
+    const bool wanted=background.load() && prefs.bindings.usesCapture();
+    if(previous!=wanted && !captureButton.set(wanted)) {
         captureFailed=true;
         return 5;
     }
     if(!saveSettings(prefs)) {
-        if(!captureButton.set(previous)) {captureFailed=true;return 5;}
+        if(previous!=wanted && !captureButton.set(previous)) {captureFailed=true;return 5;}
         return 3;
     }
-    captureFailed=false;
-    replayMode=prefs.replay;
+    if(previous!=wanted) captureFailed=false;
+    shortcutBits=prefs.bindings.pack();
     gapStep=prefs.gapStep;
     countAlpha=prefs.countdownAlpha;
     useMp4=prefs.mp4;
     recordedLayers=prefs.layers;
-    ams::mitm::applet::settings=raw;
+    ams::mitm::applet::settings=prefs.config;
     return 0;
 }
 uint32_t liveSettings() { return current.load(); }
@@ -1099,8 +1185,9 @@ static uint32_t scenePacket(uint64_t now) {
         return state|(countAlpha.load()<<4)|(static_cast<u32>(until-now)<<11)|(omnirec::countdown(settings.load())<<24);
     }
     if(state==1) {
-        const auto start=firstFrameMs.load();
-        return state|(omnirec::transparency(current.load())<<4)|(static_cast<u32>(now>start?(now-start)/1000:0)<<11);
+        const auto cut=frozenMs.load(),start=firstFrameMs.load();
+        const auto ms=cut?cut:now>start?now-start:0;
+        return (cut?3u:state)|(omnirec::transparency(current.load())<<4)|(static_cast<u32>(ms/1000)<<11);
     }
 
     return state?state|(countAlpha.load()<<4):0;
@@ -1118,16 +1205,17 @@ uint32_t dotState() {
 bool recordsLayer(VideoLayer layer) { return recordedLayers.load() & layerBit(layer); }
 // Independent of the display HUD and its VI sessions. Zero means hidden.
 uint32_t videoBadge() {
-    if(!recordsLayer(VideoLayer::Badge) || !active.load()) return 0;
-    const auto start=firstFrameMs.load(),now=nowMs();
+    if(!recordsLayer(VideoLayer::Badge) || !active.load() || suspended.load()) return 0;
+    const auto cut=frozenMs.load(),start=firstFrameMs.load(),now=nowMs();
     const auto raw=current.load();
     if(!start || now<start || transparency(raw)>=100) return 0;
     return 0x80000000u | (position(raw)<<26) | (transparency(raw)<<19) |
-           uint32_t(((now-start)/1000)%360000);
+           uint32_t(((cut?cut:now-start)/1000)%360000);
 }
 bool ownMenuVisible() { return menuWatching.load() && menuVisible(nowMs()); }
-bool captureRunning() { return active.load(); }
-bool wantsMenuFrame() { return active.load() && recordsLayer(VideoLayer::Menu); }
+bool recordingOpen() { return active.load(); }
+bool captureRunning() { return recordingOpen() && !suspended.load(); }
+bool wantsMenuFrame() { return captureRunning() && recordsLayer(VideoLayer::Menu); }
 uint32_t menuPacket() {
     const auto now=nowMs();
     const bool watching=menuWatching.load() && menuVisible(now);
@@ -1140,7 +1228,7 @@ uint32_t menuPacket() {
         if(const auto ring=feedback::previewRing(now))
             return 2u|(ring<<11)|(wantsMenuFrame()?0x80000000u:0u);
         // Bit 31 is available only in live/hidden/waiting menu packets.
-        if((scene==0 || scene==1 || scene==4) && wantsMenuFrame()) return packet|0x80000000u;
+        if((scene==0 || scene==1 || scene==3 || scene==4) && wantsMenuFrame()) return packet|0x80000000u;
         return packet;
     }
     // Only the menu that was already on screen can take over a shortcut save.
@@ -1154,7 +1242,12 @@ uint64_t hudPacket() {
     const auto packet=dotState();
     // Freeze the slot for the entire recording including its return flight.
     const auto raw=pending.load()?settings.load():current.load();
-    return packet ? packet|(uint64_t(omnirec::position(raw))<<32)|(uint64_t(countAlpha.load())<<40)|(uint64_t(omnirec::transparency(raw))<<48)|(uint64_t(hudLanguage.load())<<56) : 0;
+    if(!packet) return 0;
+    const unsigned scene=packet&15;
+    const auto fromPause=scene>=5 && scene<=8 && finishPaused.load();
+    return omniHudEncode(packet)|(fromPause?OMNI_HUD_PAUSED:0)|(uint64_t(omnirec::position(raw))<<32)|
+           (uint64_t(countAlpha.load())<<40)|(uint64_t(omnirec::transparency(raw))<<48)|
+           (uint64_t(hudLanguage.load())<<56);
 }
 enum class Gesture { Press, Release, Complete };
 static void countdownGesture(CountdownClock::Input source,Gesture event) {
@@ -1194,6 +1287,14 @@ void menuAction(uint32_t command) {
         return;
     }
     if(pending.load()) return;
+    if(command==PauseRecording || command==ResumeRecording) {
+        if(active && firstFrameMs.load()) {
+            u32 empty=0;
+            if(menuCommand.compare_exchange_strong(empty,command))
+                ams::os::SignalEvent(&commandWake);
+        }
+        return;
+    }
     if((command==1 && !active) || (command==2 && active)) {
         if(command==2) menuSave=true;
         reserveMenu(nowMs()+350);
@@ -1252,12 +1353,20 @@ uint32_t captureMapping(uint64_t pad) {
 }
 uint64_t feedbackDeadline(uint64_t now) { return deadline.until(now); }
 bool retainLightService() { return captureButton.retainLightService(); }
-bool captureHeld(bool shared,bool allowTap,bool& fast,unsigned& hint) {
-    return captureButton.read(shared,allowTap,nowMs(),fast,replayMode.load(),omnirec::gapMs(gapStep.load()),&hint);
+bool captureHeld(bool shared,bool allowTap,bool& fast,unsigned& hint,unsigned& event,const shortcut::Set& set) {
+    return captureButton.read(shared,allowTap,nowMs(),fast,set.tapMask(),gapMs(gapStep.load()),event,hint,set.pack());
 }
-uint32_t shortcutConfig() {
-    if(!background.load()) return 0;
-    return effective(settings.load(),launchMask.load(),reservedKeys.load());
+shortcut::Set shortcutConfig() {
+    auto set=shortcut::Set::unpack(shortcutBits.load());
+    const auto launch=launchMask.load(),reserved=reservedKeys.load();
+    const bool enabled=background.load();
+    for(auto& b:set.action)
+        if(!enabled || (reserved&(1u<<b.key)) || conflicts(b.key,launch)) b.trigger=shortcut::Off;
+    return set;
+}
+void replayShortcutInput() { if(background.load()) captureButton.replay(nowMs()); }
+void pauseShortcutInput() {
+    if(active.load() && firstFrameMs.load()) menuAction(suspended.load()?ResumeRecording:PauseRecording);
 }
 void shortcutInput(bool down,bool completed) {
     // Called on the HID thread at press, completion and release. Keep the
