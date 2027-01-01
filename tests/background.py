@@ -42,6 +42,7 @@ void LogBeginDrain(){}
 void logUnloadMemory(const char*){}
 using namespace omnirec;
 std::atomic<uint32_t> settings{Default},countAlpha{20};
+uint16_t timerSeconds=0;
 std::atomic<bool> useMp4{false};std::atomic<uint8_t> recordedLayers{DefaultLayers};
 std::atomic<uint8_t> gapStep{DefaultGapStep};
 std::atomic<bool> suspended{};
@@ -273,6 +274,10 @@ int main(){
     assert(!configure(shortcut::request(swap)) && captureButton.stops==stops);
     assert(snapshot().captureStatus==3 && modeOf(snapshot().config)==Capture && !holdStep(snapshot().config));
     assert(!configure(formatRequest(cap,true)) && shortcutBits==swap.pack() && !holdStep(settings));
+    assert(!configure(timer::request(30)) && snapshot().stopSeconds==30);
+    assert(!configure(timer::request(14400)) && snapshot().stopSeconds==14400);
+    assert(configure(timer::request(14401))==2 && snapshot().stopSeconds==14400);
+    assert(!configure(timer::request(0)) && !snapshot().stopSeconds);
     assert(flipBoot()==BootState::Off && background);
     fs::create_directory(LAUNCH_FLAG);
     assert(flipBoot()==BootState::Error && fs::is_directory(LAUNCH_FLAG));

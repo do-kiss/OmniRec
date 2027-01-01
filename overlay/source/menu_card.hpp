@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <math.h>
 #include <string.h>
 #include <memory>
@@ -7,6 +8,35 @@ namespace menuCard {
 #define OMNI_MENU_CARD
 #include "hud/indicator.h"
 #undef OMNI_MENU_CARD
+
+// A native-size stopwatch. Supersample the dial, crown and hand at compile
+// time so the icon is independent of system font coverage and theme colour.
+static void drawStopwatch(tsl::gfx::Renderer *r,int cx,int cy,tsl::Color ink) {
+    static constexpr auto mask=[] {
+        std::array<uint8_t,18*20> alpha{};
+        for(int y=0;y<20;++y) for(int x=0;x<18;++x) {
+            unsigned hits=0;
+            for(int sy=0;sy<4;++sy) for(int sx=0;sx<4;++sx) {
+                const float dx=x+(sx+.5f)/4-9,dy=y+(sy+.5f)/4-11.5f;
+                const float d=dx*dx+dy*dy,u=dx-dy,v=dx+dy;
+                const bool rim=d>=6.45f*6.45f && d<8.3f*8.3f;
+                const bool crown=(dy<-9.6f && dx*dx<9) || (dy<-7 && dx*dx<1);
+                const bool button=u>11 && u<14 && v*v<8;
+                const bool hand=d<2.1f || (u>=0 && u<6.8f && v*v<1.65f);
+                hits+=rim || crown || button || hand;
+            }
+            alpha[y*18+x]=(hits*15+8)/16;
+        }
+        return alpha;
+    }();
+    const auto opacity=ink.a;
+    for(int y=0;y<20;++y) for(int x=0;x<18;++x) {
+        const unsigned coverage=mask[y*18+x];
+        if(!coverage) continue;
+        ink.a=(opacity*coverage+7)/15;
+        r->setPixelBlendSrc(cx+x-9,cy+y-10,tsl::gfx::Renderer::a(ink));
+    }
+}
 
 // Same reversible 240 ms transition as the HUD, at the menu's 720p scale.
 // Sample one quadrant in place. The timer never allocates a card texture.
@@ -44,18 +74,20 @@ struct TimerIcon {
     }
 };
 
-// Reuse the HUD artwork at native pixel resolution. Only the radius of the
-// countdown changes to fit the 205px status area. No extra VI layer.
+// Reuse the native-size glyphs. Only the home panel has a reduced height.
+constexpr int HomeHeight=170,StatusHeight=28;
+enum class Panel { Page, Home, HomeWithStatus };
 static void draw(tsl::gfx::Renderer *r,int cx,int cy,unsigned scene,unsigned data,
-                 int age,int reveal,unsigned transparency,bool banner=false) {
+                 int age,int reveal,unsigned transparency,Panel panel=Panel::Page) {
     if(transparency>=100 || (scene>=6 && scene<=8 && reveal>=1800)) return;
     // Frame-local ownership also covers dismissing the overlay mid-animation.
     std::unique_ptr<HudPixel[]> pixels(new(std::nothrow) HudPixel[HudWidth*HudHeight]());
     if(!pixels) return;
-    // Reserve the normal status line without scaling the glyphs or clock.
-    if(banner) cy+=20;
-    drawInsetScene(pixels.get(),scene,data,age,reveal,banner?12:0);
-    const int half=banner?80:SaveHalfHeight;
+    const int reserved=panel==Panel::HomeWithStatus?StatusHeight:0;
+    const int half=panel==Panel::Page?int(SaveHalfHeight):(HomeHeight-reserved)/2;
+    cy+=reserved/2;
+    const int radius=scene>=5 && scene<=8?int(SaveHalfHeight):int(CountRadius);
+    drawInsetScene(pixels.get(),scene,data,age,reveal,radius>half?radius-half:0);
     for(int y=128-half;y<128+half;++y) for(int x=152-SaveHalfWidth;x<152+SaveHalfWidth;++x) {
         tsl::Color c(pixels[pixelIndex(x,y)]);
         if(!c.a) continue;

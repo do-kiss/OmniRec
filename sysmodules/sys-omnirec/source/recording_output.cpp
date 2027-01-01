@@ -366,10 +366,11 @@ struct Storage {
         }
         return true;
     }
+    bool syncRoom() const { return !ring || backlog()<std::min<size_t>(depth/2,10); }
     bool periodicSync() {
         if(failed.load()) return false;
         // Never wait for a queue slot while holding the control lock.
-        if(ring && backlog()>=std::min<size_t>(depth/2,10)) {
+        if(!syncRoom()) {
             syncNext=true;
             ++deferredSync;
             return true;
@@ -435,6 +436,7 @@ constinit size_t sent=0;
 constinit std::atomic<u8> gapStep{omnirec::DefaultGapStep};
 constinit bool captureFailed=false;
 constinit std::atomic<bool> useMp4{false};
+constinit uint16_t timerSeconds=0; // settings mutex
 constinit std::atomic<u8> recordedLayers{omnirec::DefaultLayers};
 constinit std::atomic<u32> countAlpha{omnirec::DefaultCountdownAlpha};
 constinit std::atomic<u32> settings{omnirec::Default},current{omnirec::Default};
@@ -527,6 +529,7 @@ void loadSettings() {
     LogSession(logging);
     settings=config.recording.config;
     useMp4=config.recording.mp4;
+    timerSeconds=config.recording.stopSeconds;
     recordedLayers=config.recording.layers;
     shortcutBits=config.recording.bindings.pack();
     gapStep=config.recording.gapStep;
@@ -536,6 +539,10 @@ u64 duration() {
     if(const auto cut=frozenMs.load()) return cut/1000;
     const auto start=firstFrameMs.load(),now=nowMs();
     return start && now>start ? (now-start)/1000 : 0;
+}
+bool limitReached(unsigned seconds,u64 now) {
+    // frozenMs also covers the gap between Resume and the first new IDR.
+    return seconds && active && !frozenMs && omnirec::timer::due(firstFrameMs.load(),now,seconds);
 }
 alignas(os::ThreadStackAlignment) constinit u8 stack[16_KB];
 constinit os::ThreadType thread,writerThread;
@@ -621,7 +628,7 @@ void pauseControl(unsigned command) {
         suspended=true;
         CloseMenuPlane();
         resumeQueued=false;
-        if(!rec.suspend() || !rec.sink.periodicSync()) { stop("Write failed"); return; }
+        if(!rec.suspend() || !rec.checkpoint() || !rec.sink.periodicSync()) { stop("Write failed"); return; }
         frozenMs=rec.mediaMs();
         ::omnirec::feedback::notify();
         rec.sink.status("Paused");
@@ -776,6 +783,7 @@ void poll(void *) {
         rec.sink.status("Ready");
     }
     u64 checkAt=0,spaceAt=0,checkedMenu=0,mappingAt=0;
+    unsigned stopSeconds=0;
     for(;;) {
         // A pause/resume can only be accepted after the first frame. Keep the
         // existing idle and countdown sleeps, and retain the maintenance timeout.
@@ -794,7 +802,9 @@ void poll(void *) {
         const auto command=menuCommand.exchange(0);
         const bool start=command==1, end=command==2;
         const bool toggle=keyRequest.exchange(false);
-        if(end || (toggle && active)) {
+        // Reuse the existing control tick and the HUD's pause-adjusted clock.
+        // No timer thread, per-frame SD checks or new wakeups.
+        if(end || (toggle && active) || limitReached(stopSeconds,now)) {
             std::scoped_lock lk(mutex);
             if(active) stop(nullptr);
             continue;
@@ -862,9 +872,11 @@ void poll(void *) {
             rec.rate=omnirec::fps(current.load());
             rec.soundEnabled=!(current.load()&8);
             rec.mp4=useMp4.load();
+            stopSeconds=timerSeconds;
             ::omnirec::captureDebug.begin();
-            LogLine("record: start format=%s max_height=%u fps_limit=%u audio=%u layers=0x%02x",
-                    rec.mp4?"mp4":"mkv",omnirec::resolution(current.load()),rec.rate,unsigned(rec.soundEnabled),unsigned(recordedLayers.load()));
+            LogLine("record: start format=%s max_height=%u fps_limit=%u audio=%u layers=0x%02x stop_sec=%u",
+                    rec.mp4?"mp4":"mkv",omnirec::resolution(current.load()),rec.rate,unsigned(rec.soundEnabled),unsigned(recordedLayers.load()),
+                    stopSeconds);
             rec.sink.reset(omnirec::naming(current.load()),rec.mp4);
             ViewerLockSize(true);
             firstFrameMs=0;
@@ -885,7 +897,8 @@ void poll(void *) {
             else if(active && suspended) {
                 if(rec.sink.failed.load()) stop("Write failed");
             }
-            else if(active && rec.opened && !rec.sink.periodicSync()) stop("Write failed");
+            else if(active && rec.opened && ((rec.sink.syncRoom() && !rec.checkpoint()) ||
+                    !rec.sink.periodicSync())) stop("Write failed");
             else if(active && rec.opened) {
                 rec.checkGap(armTicksToNs(armGetSystemTick())/1000);
                 if(rec.waiting) g_viewer_key_request=true;
@@ -1059,8 +1072,10 @@ Info snapshot() {
     i.busy=backgroundBusy();
     i.active=pending?2:active.load();
     if(i.active==1) std::memcpy(i.recordingId,rec.recordingId,sizeof i.recordingId);
-    i.bytes=rec.sink.position();
-    i.total=rec.sink.previousBytes+i.bytes;
+    const auto part=rec.sink.position();
+    i.bytes=static_cast<uint32_t>(part);
+    i.total=rec.sink.previousBytes+part;
+    i.stopSeconds=timerSeconds;
     i.seconds=pending?0:active?duration():elapsed;
     i.freeBytes=available;
     i.config=showRecord(settings.load(),record);
@@ -1125,7 +1140,7 @@ uint32_t configure(uint64_t request) {
     }
     const auto saved=shortcut::Set::unpack(shortcutBits.load());
     Preferences prefs{ams::mitm::applet::settings.load(),countAlpha.load(),useMp4.load(),
-                      gapStep.load(),recordedLayers.load(),saved};
+                      gapStep.load(),recordedLayers.load(),saved,timerSeconds};
     if(!applyUpdate(prefs,request)) return 2;
     if((request>>56)==shortcut::Option) {
         const auto blocked=reservedKeys.load()|blockedBy(launchMask.load());
@@ -1149,6 +1164,7 @@ uint32_t configure(uint64_t request) {
     gapStep=prefs.gapStep;
     countAlpha=prefs.countdownAlpha;
     useMp4=prefs.mp4;
+    timerSeconds=prefs.stopSeconds;
     recordedLayers=prefs.layers;
     ams::mitm::applet::settings=prefs.config;
     return 0;

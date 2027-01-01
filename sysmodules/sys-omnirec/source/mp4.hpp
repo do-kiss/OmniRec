@@ -167,7 +167,96 @@ class Mp4Writer {
         delta=ticks; ++run;
         return true;
     }
+    // In mdat, alongside the full index pages. Only the six unfinished
+    // tails need copying, once per ordinary SD sync. Integers are LE.
+    struct Checkpoint {
+        uint64_t tick,samples,ms,created;
+        uint32_t at,frames,chunks,lastChunk,run,delta,step,videoBytes,w,h,ns,np,part;
+        char id[32];
+        struct Tail { uint32_t previous,used,length; } tails[6];
+        uint32_t reserved;
+    };
+    static_assert(sizeof(Checkpoint)==192);
+    template<class F> bool visit(F f) {
+        return f(timing) && f(sizes) && f(videoOffsets) && f(audioOffsets) && f(audioChunks) && f(keys);
+    }
+    static uint32_t sum(uint32_t hash,const void* src,unsigned n) {
+        auto p=static_cast<const uint8_t*>(src);
+        while(n--) hash=(hash^*p++)*16777619u;
+        return hash;
+    }
 public:
+    static constexpr char Marker[]="ORIDX01";
+    struct Trailer { char marker[8]; uint32_t bytes,hash; };
+    static constexpr unsigned MaxJournal=16*1024;
+    struct Resume {
+        unsigned width,height,ns,np;
+        uint8_t sps[256],pps[256];
+        uint64_t ms,created;
+    };
+    template<class File>
+    bool checkpoint(File& sink,uint64_t ms,unsigned w,unsigned h,const uint8_t *sps,unsigned ns,
+                    const uint8_t *pps,unsigned np,const uint8_t (&id)[16],uint32_t part) {
+        if(!frames || sink.position()>UINT32_MAX) return true;
+        Checkpoint c{lastTick,samples,ms,sink.startTime.posix,uint32_t(sink.position()),
+            frames,chunks,lastChunk,run,delta,lastStep,videoBytes,w,h,ns,np,part,{},{},0};
+        omnirec::dates::idHex(c.id,id);
+        unsigned i=0;
+        visit([&](const auto& page) {
+            c.tails[i++]={page.previous,page.used,page.length};
+            return true;
+        });
+        Trailer end{{},0,2166136261u};
+        std::memcpy(end.marker,Marker,sizeof Marker);
+        auto write=[&](const void *p,unsigned n) {
+            end.bytes+=n;
+            end.hash=sum(end.hash,p,n);
+            return !n || sink.append(p,n);
+        };
+        return write(&c,sizeof c) && write(sps,ns) && write(pps,np) &&
+            visit([&](const auto& page){ return write(page.data+4,page.used); }) &&
+            sink.append(&end,sizeof end);
+    }
+    // Called on a fresh writer by the overlay. Never accept a partial trailer,
+    // a checkpoint from another part, or a link outside the copied prefix.
+    bool restore(const uint8_t *body,const Trailer& end,uint64_t at,
+                 const omnirec::dates::Metadata& meta,Resume& r) {
+        if(std::memcmp(end.marker,Marker,sizeof Marker) || end.bytes<sizeof(Checkpoint) ||
+           end.bytes>MaxJournal || sum(2166136261u,body,end.bytes)!=end.hash) return false;
+        Checkpoint c;
+        std::memcpy(&c,body,sizeof c);
+        if(at!=c.at || at<omnirec::dates::Payload+sizeof(omnirec::dates::Journal) ||
+           c.part!=meta.part || std::memcmp(c.id,meta.id,32) ||
+           !c.frames || c.frames>at/5 || c.run>=c.frames || c.tick>UINT32_MAX*90ULL ||
+           !c.ms || c.ms>UINT32_MAX || !c.w || !c.h || c.w>1920 || c.h>1088 ||
+           c.ns<4 || c.ns>256 || !c.np || c.np>256 || sizeof c+c.ns+c.np>end.bytes ||
+           (c.step!=1500 && c.step!=3000) || c.samples>at/4 ||
+           c.videoBytes+c.samples*4>at || c.chunks>c.samples ||
+           (c.chunks==0)!=(c.samples==0)) return false;
+        auto p=body+sizeof c;
+        if((p[0]&31)!=7 || (p[c.ns]&31)!=8) return false;
+        std::memcpy(r.sps,p,c.ns); p+=c.ns;
+        std::memcpy(r.pps,p,c.np); p+=c.np;
+        unsigned i=0;
+        if(!visit([&](auto& page) {
+            const auto& t=c.tails[i++];
+            const unsigned cap=sizeof(page.data)-4;
+            if(t.used>cap || t.used%4 || t.length<t.used || t.length>at ||
+               (t.length-t.used)%cap || (t.length>t.used)!=bool(t.previous) ||
+               (t.previous && uint64_t(t.previous)+cap+4>at) || (p-body)+t.used>end.bytes) return false;
+            page.previous=t.previous; page.used=t.used; page.length=t.length;
+            std::memcpy(page.data+4,p,t.used); p+=t.used;
+            return true;
+        }) || p!=body+end.bytes || sizes.length!=c.frames*4 || videoOffsets.length!=sizes.length ||
+            !keys.length || keys.length>sizes.length || timing.length%8 || timing.length>8ULL*c.frames ||
+            audioOffsets.length!=4*c.chunks || audioChunks.length%12 ||
+            bool(audioChunks.length)!=bool(c.chunks) || audioChunks.length>12ULL*c.chunks) return false;
+        mdat=omnirec::dates::Payload-8;
+        frames=c.frames; chunks=c.chunks; run=c.run; delta=c.delta; lastStep=c.step;
+        videoBytes=c.videoBytes; lastTick=c.tick; samples=c.samples;
+        r.width=c.w; r.height=c.h; r.ns=c.ns; r.np=c.np; r.ms=c.ms; r.created=c.created;
+        return true;
+    }
     template<class File>
     bool start(File& sink,bool audio,const uint8_t (&id)[16],unsigned part) {
         using namespace omnirec::dates;

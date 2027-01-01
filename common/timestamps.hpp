@@ -79,12 +79,15 @@ struct Metadata {
     char id[33]{},start[26]{},end[26]{};
     uint32_t part{};
     uint64_t durationMs{};
+    bool interrupted=false;
 };
 // Fixed-size uuid after ftyp. The final two fields are patched on close.
 constexpr char Mp4Id[]="OmniRec-MP4-v001";
 constexpr unsigned Mp4BrandSize=32;
 constexpr unsigned Mp4EndInUuid=8+16+32+4+Size;
 constexpr unsigned Mp4End=Mp4BrandSize+Mp4EndInUuid;
+constexpr char Journal[]="OmniRec-R01";
+constexpr unsigned Payload=Mp4End+Size+16;
 constexpr unsigned SeekBytes=8+4*26, DurationOffset=8+11;
 inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
     // Resolve the UUID relative to ftyp so earlier iso6 recordings stay readable.
@@ -113,6 +116,8 @@ inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
         if(valid(uuid+Mp4EndInUuid)) std::memcpy(m.end,uuid+Mp4EndInUuid,Size);
         for(unsigned i=0;i<8;i++) m.durationMs=(m.durationMs<<8)|uuid[Mp4EndInUuid+Size+i];
         if(m.durationMs>UINT32_MAX) return false;
+        m.interrupted=brandSize==Mp4BrandSize && !m.durationMs &&
+            !std::memcmp(uuid+118,"\0\0\0\0mdat",8) && !std::memcmp(uuid+126,Journal,sizeof Journal);
         out=m;
         return true;
     }
@@ -126,7 +131,8 @@ inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
     if(!skip(0x1a45dfa3) || n<12 || std::memcmp(p,"\x18\x53\x80\x67",4)) return false;
     p+=12; n-=12;
     // Older parts start with Info. Open parts reserve SeekHead with a Void.
-    if(n>=SeekBytes && p[0]==0xec && p[1]==0x80+SeekBytes-2) {
+    const bool interrupted=n>=SeekBytes && p[0]==0xec && p[1]==0x80+SeekBytes-2;
+    if(interrupted) {
         p+=SeekBytes; n-=SeekBytes;
     } else if(n && p[0]==0x11 && !skip(0x114d9b74)) return false;
     const auto info=p;
@@ -143,6 +149,7 @@ inline bool inspect(const unsigned char* p,size_t n,Metadata& out) {
     if(std::memcmp(p,expected.data,Base+IdSize-32) ||
        std::memcmp(p+Base+IdSize,expected.data+Base+IdSize,PartSize-10)) return false;
     Metadata meta{};
+    meta.interrupted=interrupted;
     if(size_t(infoEnd-info)>=DurationOffset+11) {
         const auto d=info+DurationOffset;
         if(d[0]==0x44 && d[1]==0x89 && d[2]==0x88) {

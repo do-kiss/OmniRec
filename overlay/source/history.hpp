@@ -17,6 +17,7 @@ struct Part {
     unsigned number;
     std::string group,started,ended;
     uint64_t durationMs=0;
+    bool interrupted=false;
 };
 struct Recording {
     std::string key;
@@ -24,6 +25,7 @@ struct Recording {
     std::vector<Part> parts;
     std::string started,ended,length;
     bool duplicate=false;
+    bool interrupted() const { return !parts.empty() && parts.back().interrupted; }
     const std::string& firstName() const { return parts.front().name; }
     std::string day() const { return started.empty()?"Unknown":started.substr(0,10); }
     std::string time() const { return started.empty()?"Unknown":started.substr(11,8); }
@@ -74,7 +76,7 @@ struct Catalog {
     void add(const char* name,uint64_t size,const unsigned char* header,size_t n) {
         dates::Metadata m{};
         if(!size || !safeName(name) || !dates::inspect(header,n,m)) return;
-        files.push_back({name,size,m.part,m.id,m.start,m.end,m.durationMs});
+        files.push_back({name,size,m.part,m.id,m.start,m.end,m.durationMs,m.interrupted});
         bytes+=size;
     }
     // A live session may have closed several parts already. The group in
@@ -244,7 +246,7 @@ inline bool unchanged(const Recording& selected,const Recording& fresh) {
     for(size_t i=0;i<selected.parts.size();++i) {
         auto &p=selected.parts[i],&q=fresh.parts[i];
         if(!safeName(p.name) || p.name!=q.name || p.bytes!=q.bytes || p.group!=q.group ||
-           p.number!=q.number || p.started!=q.started || p.ended!=q.ended || p.durationMs!=q.durationMs) return false;
+           p.number!=q.number || p.started!=q.started || p.ended!=q.ended || p.durationMs!=q.durationMs || p.interrupted!=q.interrupted) return false;
     }
     return true;
 }

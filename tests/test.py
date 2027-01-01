@@ -89,6 +89,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_names.cpp","-o",tmp+"/names"],check=True)
     subprocess.run([tmp+"/names"],check=True)
     subprocess.run(["c++","-std=c++20","-I../common","-I../overlay/source","test_media_details.cpp","-o",tmp+"/details"],check=True)
+    subprocess.run(["c++","-std=c++20","-I../common","-I../overlay/source","test_last_recording.cpp","-o",tmp+"/last"],check=True)
+    def card(ext,mode):
+        subprocess.run([tmp+"/last",ext,mode,"15" if mode=="silent" else "9"],cwd=tmp,check=True)
     data=b"".join(scene(v) for v in (32,160,32))
     subprocess.run([tmp+"/check","interrupt"],input=data,cwd=tmp,check=True)
     raw=Path(tmp,"0.mkv").read_bytes()
@@ -99,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["c++","-std=c++20","-I../common","-I../sysmodules/sys-omnirec/source","-I../overlay/source","test_history.cpp","-o",tmp+"/history"],check=True)
     subprocess.run([tmp+"/history",tmp+"/0.mkv"],check=True)
     check_details(tmp,"0.mkv")
+    card("mkv","normal")
     check_mkv(tmp+"/0.mkv",9,[0,1000,2000,3000,7000,8000])
     with av.open(f"{tmp}/0.mkv") as container:
         tags={k.upper():v for k,v in container.metadata.items()}
@@ -129,9 +133,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert tags["OMNIREC_START"]==f"2026-12-18T23:59:{58+i}+08:00"
             assert tags["OMNIREC_END"]==f"2026-12-19T01:00:0{1+i}+08:00"
             assert sum(1 for _ in container.decode(video=0))==count
+    card("mkv","split")
     print("Size split OK")
     for mode,counts in [("normal",[360]),("split",[120,240])]:
         subprocess.run([tmp+"/check",mode,"mp4"],input=data,cwd=tmp,check=True)
+        card("mp4",mode)
         for i,count in enumerate(counts):
             check_details(tmp,f"{i}.mp4")
             check_mp4_header(f"{tmp}/{i}.mp4")
@@ -173,6 +179,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check_mp4_header(f"{tmp}/0.mp4",audio=False)
     with av.open(f"{tmp}/0.mp4") as c:
         assert not c.streams.audio and sum(1 for f in c.decode() if f.width==1920)==360
+    card("mkv","silent")
+    card("mp4","silent")
     print("1080p 30 fps video-only OK")
 
 # Replay the upstream M85 Switch NVENC trace, using the current SFTR prefix.

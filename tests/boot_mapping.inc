@@ -26,7 +26,7 @@ int serviceDispatchInOut(Service*,int cmd,u64,u32& result){
 void checkLite() {
     FsFileSystem sd;
     mappingReady=false;
-    char ini[1024];
+    char ini[omnirec::ini::ConfigBytes];
     assert(omnirec::ini::encode(omnirec::ini::DefaultConfig,ini,sizeof ini));
     files[omnirec::ini::file]=ini;
     PrepareBootMapping(&sd);
@@ -42,7 +42,7 @@ void check() {
     const auto records=files;
     const auto sessions=sys;
     omnirec::ini::Config config{};
-    char ini[1024];
+    char ini[omnirec::ini::ConfigBytes];
     auto prepare=[&] {
         assert(omnirec::ini::encode(config,ini,sizeof ini));
         files[omnirec::ini::file]=ini;

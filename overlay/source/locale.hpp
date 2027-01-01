@@ -1,3 +1,5 @@
+#include <cstring>
+
 // libultrahand loads UI_OVERRIDE_PATH/lang/<default_lang>.json before the
 // initial GUI. Resolve labels once, before layout and placeholder replacement.
 // Owning this map also prevents a second translation of filenames or values.
@@ -19,6 +21,14 @@ static void initializeLocale() {
 static const char *tr(const char *key) {
     auto it=translations.find(key);
     return it==translations.end() || it->second.empty()?key:it->second.c_str();
+}
+// Keep the recorder's detailed audio states in diagnostics. The home card
+// already lists the audio format and still needs to show waits and errors.
+static const char* recorderStatus(const char* status) {
+    if(!std::strcmp(status,"Recording · Audio and video") ||
+       !std::strcmp(status,"Recording · Video") ||
+       !std::strcmp(status,"Recording · Muted")) return tr("Recording now");
+    return tr(status);
 }
 static std::string formatLabel(const char *key,const std::string& value) {
     std::string label=tr(key);

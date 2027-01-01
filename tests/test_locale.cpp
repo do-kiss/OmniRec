@@ -26,6 +26,15 @@ int main() {
         assert(chinese==isChinese);
         assert(std::string(authorName)==(isChinese?"忘忧":"dokiss"));
         assert(formatLabel("Count: {n}","14")=="[14]");
+        translations["Recording now"]="LIVE";
+        translations["Recording"]="HEADING";
+        translations["Paused"]="PAUSED";
+        for(const char* raw:{"Recording · Audio and video","Recording · Video","Recording · Muted"})
+            assert(std::string(recorderStatus(raw))=="LIVE");
+        assert(std::string(tr("Recording"))=="HEADING");
+        assert(std::string(recorderStatus("Paused"))=="PAUSED");
+        for(const char* raw:{"Waiting for keyframe","Switching · Waiting for video","Write failed","No frames"})
+            assert(std::string(recorderStatus(raw))==raw);
         assert(std::string(tr("Off"))=="Off" && std::string(tr("Ready"))=="Ready");
     }
     assert(!omniLanguage("unknown") && !omniLanguage(""));

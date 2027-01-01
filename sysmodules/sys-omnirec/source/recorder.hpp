@@ -72,7 +72,7 @@ struct Recorder {
             return (int64_t(audioFrames)-int64_t(videoSamples))/48;
         }
     } metrics{};
-    uint32_t clusterTime{};
+    uint32_t clusterTime{},checkpointEnd{};
     bool block(bool video,bool key,uint32_t pts,const void *p,unsigned n) {
         if(mp4) {
             const uint64_t end=video?(last-origin+1000000/rate+500)/1000:(samples+n/4+24)/48;
@@ -108,6 +108,12 @@ struct Recorder {
         return std::max(samples,clockSamples(last)+48000/rate);
     }
     uint64_t mediaMs() const { return totalMediaMs+(nextSample()+24)/48; }
+    bool checkpoint() {
+        if(!opened || !mp4 || !tailMs || sink.position()==checkpointEnd) return true;
+        if(!mux.checkpoint(sink,tailMs,width,height,sps,ns,pps,np,recordingId,partIndex)) return false;
+        checkpointEnd=uint32_t(sink.position());
+        return true;
+    }
     bool suspend() {
         if(!opened) return false;
         pending={};
@@ -215,7 +221,8 @@ struct Recorder {
             if(!close()) return false;
             sink.status("Waiting for keyframe");
         }
-        if(!opened) {
+        const bool opening=!opened;
+        if(opening) {
             if(!unit.key) return true;
             ns=unit.sps.size; np=unit.pps.size;
             memcpy(sps,unit.sps.data,ns); memcpy(pps,unit.pps.data,np);
@@ -229,8 +236,10 @@ struct Recorder {
             tailMs=endSlot=0;
             ++partIndex;
             if(mp4) {
+                checkpointEnd=0;
                 ::new (&mux) Mp4Writer;
-                if(!mux.start(sink,soundEnabled,recordingId,partIndex)) return false;
+                if(!mux.start(sink,soundEnabled,recordingId,partIndex) ||
+                   !sink.append(omnirec::dates::Journal,sizeof omnirec::dates::Journal)) return false;
             } else {
                 ::new (&mkv) MkvIndex;
                 partFrames=videoBytes=0;
@@ -276,6 +285,8 @@ struct Recorder {
         }
         if(sink.position()>=3900ULL*1024*1024 ||
            !block(true,unit.key,(us-origin)/1000,unit.slice.data,unit.slice.size)) return false;
+        // Seed the first IDR without an extra flush. Later saves reuse the SD sync cadence.
+        if(opening && mp4 && !checkpoint()) return false;
         metrics.frame(us,joining);
         return true;
     }

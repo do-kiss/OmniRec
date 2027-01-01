@@ -11,33 +11,60 @@ static const char* shortcutError(u32 rc) {
 // A separate GUI keeps A, B, touch and scrolling away from the list underneath.
 class SwapShortcuts : public tsl::Gui {
     Frame* page;
-    hot::Set before;
-    unsigned first,second;
+    static constexpr int Left=24,Width=400,Center=Left+Width/2,Top=208;
+    static constexpr int Inset=20,Inner=Width-2*Inset,Column=(Inner-36)/2;
+    static constexpr int Row=86,Footer=Top+64+2*Row,Bottom=Footer+68;
+    unsigned actions[2];
+    layout::Line keys[2]{};
     std::function<void()> accept;
+    int pressed=-1;
+    static int buttonAt(int x,int y) {
+        if(x<Left || x>=Left+Width || y<Footer || y>=Bottom) return -1;
+        return x<Center?0:1;
+    }
     void draw(Renderer* r) {
         page->drawBase(r);
-        const auto white=Renderer::a(tsl::Color(15,15,15,15));
-        const auto muted=Renderer::a(tsl::Color(10,11,12,15));
-        const auto accent=Renderer::a(tsl::Color(4,14,13,15));
-        r->drawRect(0,0,448,720,Renderer::a(tsl::Color(0,0,0,9)));
-        r->drawRoundedRect(26,204,396,312,22,Renderer::a(tsl::Color(2,2,3,15)));
-        auto center=[&](const std::string& text,int x,int y,int w,int font,tsl::Color color) {
-            const auto line=layout::fit(r,text,w,font);
-            paintLine(r,line,x-line.width/2,y,color);
+        // A single tonal scale follows the user's theme, including light themes.
+        const auto tone=[](float ink) {
+            return Renderer::a(tsl::lerpColor(tsl::defaultTextColor,tsl::defaultBackgroundColor,ink));
         };
-        center(tr("Swap shortcuts?"),224,248,346,24,white);
-        int y=287;
-        for(unsigned i:{first,second}) {
-            const unsigned other=i==first?second:first;
-            center(shortcutTitle(i),224,y,346,18,white);
-            center(keyLabel(before.action[i]),127,y+31,156,17,muted);
-            center("→",224,y+31,30,20,muted);
-            center(keyLabel(before.action[other]),321,y+31,156,17,accent);
-            y+=79;
+        const auto text=tone(1),secondary=tone(.68f),rule=tone(.26f);
+        const int radius=ult::useSwitch2Style?14:9;
+        r->drawRect(0,0,448,720,Renderer::a(tsl::Color(0,0,0,10)));
+        r->drawRoundedRect(Left,Top,Width,Bottom-Top,radius,tone(.10f));
+        r->drawBorderedRoundedRect(Left,Top,Width,Bottom-Top,1,radius,rule);
+
+        const auto label=[&](const layout::Line& line,int x,int cy,tsl::Color color) {
+            paintLine(r,line,x,r->getVerticalCenterBaseline(cy-15,30,line.font),color);
+        };
+        constexpr int start=Left+Inset,end=start+Inner;
+        label(layout::fit(r,tr("Swap shortcuts?"),Inner,24),start,Top+32,text);
+        r->drawRect(start,Top+64,Inner,1,rule);
+
+        // The same two labels trade places. Keep one size and the same edges
+        // for both rows, even if one localized shortcut is substantially longer.
+        if(!keys[0].font) {
+            int font=19;
+            for(const auto& key:keys) font=std::min(font,layout::fit(r,key.text,Column,font).font);
+            for(auto& key:keys) key=layout::fit(r,key.text,Column,font);
         }
-        r->drawRect(48,433,352,1,Renderer::a(tsl::Color(5,5,6,15)));
-        center(std::string(" ")+tr("Cancel"),135,483,164,20,white);
-        center(std::string(" ")+tr("Swap"),313,483,164,20,accent);
+        const auto arrow=layout::fit(r,"→",28,20);
+        for(int i=0;i<2;++i) {
+            const int y=Top+64+Row*i;
+            label(layout::fit(r,shortcutTitle(actions[i]),Inner,16),start,y+26,secondary);
+            label(keys[i],start,y+56,secondary);
+            label(arrow,Center-arrow.width/2,y+56,secondary);
+            label(keys[1-i],end-keys[1-i].width,y+56,text);
+        }
+
+        r->drawRect(Left+1,Footer,Width-2,1,rule);
+        r->drawRect(Center,Footer+20,1,Bottom-Footer-40,rule);
+        for(int i=0;i<2;++i) {
+            const int cx=Left+Width/4+i*Width/2;
+            if(pressed==i) r->drawRoundedRect(cx-Width/4+8,Footer+8,Width/2-16,Bottom-Footer-16,8,tone(.2f));
+            const auto button=layout::fit(r,(i?"":"")+ult::GAP_2+tr(i?"Swap":"Cancel"),Width/2-32,20);
+            label(button,cx-button.width/2,(Footer+Bottom)/2,i?text:tone(.84f));
+        }
         drawPageSave(r);
         submitMenu(r);
     }
@@ -50,17 +77,23 @@ class SwapShortcuts : public tsl::Gui {
         void drawFocusBackground(Renderer*) override {}
         void draw(Renderer* r) override { dialog.draw(r); }
         bool onTouch(tsl::elm::TouchEvent e,s32 x,s32 y,s32,s32,s32 ix,s32 iy) override {
-            if(e==tsl::elm::TouchEvent::Release && y>=434 && y<=516 && iy>=434 && iy<=516 &&
-               x>=26 && x<=422 && (x>=224)==(ix>=224)) {
-                if(x<224) ult::simulatedBack.store(true);
-                else ult::simulatedSelect.store(true);
+            using Touch=tsl::elm::TouchEvent;
+            const int hit=buttonAt(x,y);
+            if(e==Touch::Touch) dialog.pressed=hit;
+            if(e==Touch::Scroll || hit!=buttonAt(ix,iy)) dialog.pressed=-1;
+            if(e==Touch::Release) {
+                if(dialog.pressed==0) ult::simulatedBack.store(true);
+                if(dialog.pressed==1) ult::simulatedSelect.store(true);
+                dialog.pressed=-1;
             }
             return true;
         }
     };
 public:
     SwapShortcuts(Frame* frame,hot::Set current,unsigned a,unsigned b,std::function<void()> save)
-        :page(frame),before(current),first(a),second(b),accept(std::move(save)) {}
+        :page(frame),actions{a,b},accept(std::move(save)) {
+        for(int i=0;i<2;++i) keys[i].text=keyLabel(current.action[actions[i]]);
+    }
     tsl::elm::Element* createUI() override { return new Panel(*this); }
     bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
         const bool cancel=ult::simulatedBack.exchange(false) || (down&HidNpadButton_B);
@@ -72,19 +105,51 @@ public:
 };
 
 class KeyChoice : public AutoRow<Item> {
-    // Occupied chords show an owner instead of the empty Switch 2 radio.
+    u64 shakeStart=0;
+    // Occupied gestures show their owner instead of the empty Switch 2 radio.
     s32 valueReservedWidth(Renderer* r) override {
         return m_flags.m_radioSelector?Item::valueReservedWidth(r):layout::width(r,m_value,17)+66;
     }
     void drawValue(Renderer *r,s32 offset,bool clicked) override {
         if(m_flags.m_radioSelector) return Item::drawValue(r,offset,clicked);
         const auto y=r->getVerticalCenterBaseline(getY(),m_listItemHeight,17);
-        r->drawString(m_value,false,getX()+m_maxWidth+47,y,17,tsl::unfocusedColor);
+        r->drawString(m_value,false,getX()+m_maxWidth+47,y,17,
+                      m_flags.m_hasCustomValueColor?m_customValueColor:tsl::unfocusedColor);
     }
 public:
     using AutoRow::AutoRow;
+    bool hidden=false;
+    void alert(bool active) {
+        if(active) {
+            setTextColor(errorInk());
+            setValueColor(errorInk());
+            shakeStart=uiTime();
+        } else {
+            clearTextColor();
+            clearValueColor();
+            shakeStart=0;
+        }
+    }
+    void layout(u16 x,u16 y,u16 w,u16 h) override {
+        if(hidden) setBoundaries(getX(),getY(),0,0);
+        else Item::layout(x,y,w,h);
+    }
+    void drawSeparators(Renderer* r) override {
+        if(!hidden) Item::drawSeparators(r);
+    }
+    void draw(Renderer* r) override {
+        if(hidden) return;
+        if(!shakeStart) return AutoRow::draw(r);
+        // The trigger or duration can have focus while this row needs to shake.
+        const auto elapsed=uiTime()-shakeStart;
+        if(elapsed>=360) shakeStart=0;
+        const int x=getX();
+        setBoundaries(x+shake(elapsed),getY(),getWidth(),getHeight());
+        AutoRow::draw(r);
+        setBoundaries(x,getY(),getWidth(),getHeight());
+    }
     Element* requestFocus(Element* old,tsl::FocusDirection dir) override {
-        return isLocked?nullptr:AutoRow::requestFocus(old,dir);
+        return hidden || isLocked?nullptr:AutoRow::requestFocus(old,dir);
     }
 };
 class KeyHeading : public Heading {
@@ -109,108 +174,126 @@ class EditShortcut : public tsl::Gui {
     Item* trigger;
     Duration* duration;
     Heading* title;
-    KeyHeading *system,*combos;
+    KeyHeading *captureTitle,*combos;
+    List* list;
     KeyChoice* keys[omnirec::KeyCount]{};
+    KeyChoice* triple;
+    // A conflicting edit belongs to this page only. Back discards it without IPC.
+    hot::Binding draft{0};
     u64 expires=0;
     KeyChoice* errorRow=nullptr;
     void clearWarning() {
         if(errorRow) {
-            errorRow->clearTextColor();
+            errorRow->alert(false);
             errorRow=nullptr;
         }
         title->setText(tr("Shortcut activation"));
         expires=0;
     }
-    hot::Binding current() const {return set.action[index];}
-    unsigned comboOwner(unsigned key) const {
-        // Capture has three independent gestures. Only an exact chord can
-        // be exchanged, not a different chord sharing some of its buttons.
-        if(key!=omnirec::Capture) for(unsigned i=0;i<hot::Count;++i) {
-            const auto b=set.action[i];
-            if(i!=index && b.enabled() && b.key==key) return i;
-        }
-        return hot::Count;
+    hot::Binding current() const {return draft.key?draft:set.action[index];}
+    static hot::Binding choice(hot::Binding b,unsigned key,unsigned taps) {
+        b.key=key;
+        if(b.click()) b.taps=taps;
+        return b;
     }
     void warn(const char* text) {
         clearWarning();
         title->error(text);
-        expires=uiTime()+2600;
-        if(auto* focus=getFocusedElement()) {
-            focus->shakeHighlight(tsl::FocusDirection::Right,true);
-            // The heading may be above the viewport in the long combo list.
-            for(auto* row:keys) if(focus==row) {
-                errorRow=row;
-                row->setTextColor(errorInk());
-            }
+        if(draft.key) {
+            errorRow=draft.click() && draft.taps==3?triple:keys[draft.key];
+        } else {
+            expires=uiTime()+2600;
+            auto* focus=getFocusedElement();
+            if(focus==triple) errorRow=triple;
+            else for(auto* row:keys) if(row && focus==row) errorRow=row;
+            if(focus && !errorRow) focus->shakeHighlight(tsl::FocusDirection::Right,true);
         }
+        if(errorRow) errorRow->alert(true);
+    }
+    void preview(hot::Binding b) {
+        const auto ink=draft.key?errorInk():b.enabled()?tsl::onTextColor:tsl::unfocusedColor;
+        frame->detail={b.enabled()?keyLabel(b):tr("No shortcut"),ink,18};
     }
     void refresh() {
         const auto b=current();
         const bool locked=!b.enabled();
+        const bool press=b.trigger==hot::Tap;
         clearWarning();
-        title->setValue(locked?"":keyLabel(b),tsl::onTextColor);
-        trigger->setValue(tr(locked?"Off":b.trigger==hot::Tap?"Tap":"Hold"));
+        preview(b);
+        trigger->setValue(tr(locked?"Disabled":press?"Press":"Hold"));
         duration->disabled=b.trigger!=hot::Long;
         duration->setValueAndIndex(b.step-1);
-        system->muted=combos->muted=locked;
-        for(unsigned key:hot::order) {
-            auto* item=keys[key];
-            if(!item) continue;
+        captureTitle->muted=combos->muted=locked;
+        // Keep the same list nodes across mode changes, including rapid A presses.
+        const bool hideTriple=!press;
+        if(triple->hidden!=hideTriple) {
+            triple->hidden=hideTriple;
+            if(!press && getFocusedElement()==triple)
+                requestFocus(keys[omnirec::Capture],tsl::FocusDirection::None,false);
+            list->invalidate();
+        }
+        auto updateRow=[&](KeyChoice* item,unsigned key,unsigned taps) {
+            const auto slot=choice(b,key,taps);
+            if(key==omnirec::Capture)
+                item->setText(press?keyLabel(slot):glyph(key));
             lockFeedback(item,locked);
-            const auto owner=comboOwner(key);
-            if(key!=omnirec::Capture) item->setRadioSelector(owner==hot::Count);
-            std::string value;
-            if(owner!=hot::Count) value=shortcutTitle(owner);
-            else if(key==b.key) {
-                if(b.click()) value=std::string(tr(b.taps==2?"Double tap":"Triple tap"))+" ";
-                value+=ult::CHECKMARK_SYMBOL;
+            const auto owner=set.conflict(index,slot);
+            const bool occupied=owner!=hot::Count && set.action[owner].key==key;
+            item->setRadioSelector(!occupied);
+            const bool selected=b.key==key && (!b.click() || b.taps==taps);
+            item->setValue(occupied?shortcutTitle(owner):selected?ult::CHECKMARK_SYMBOL:"");
+        };
+        for(unsigned key:hot::order) if(keys[key]) updateRow(keys[key],key,2);
+        if(press) updateRow(triple,omnirec::Capture,3);
+        if(draft.key) warn(tr("Shortcut in use · Not saved"));
+    }
+    void save(hot::Set next) {
+        if(next.pack()!=set.pack()) {
+            u32 rc=0;
+            if(!sendSettings(hot::request(next),rc) || rc) {
+                refresh();
+                warn(shortcutError(rc));
+                return;
             }
-            item->setValue(value);
+            set=next;
+            config=omnirec::showRecord(config,set.action[hot::Record]);
+            if(!set.usesCapture()) status=0;
         }
-    }
-    bool save(hot::Set next) {
-        if(next.pack()==set.pack()) return true;
-        u32 rc=0;
-        if(!sendSettings(hot::request(next),rc) || rc) {
-            refresh();
-            warn(shortcutError(rc));
-            return false;
-        }
-        set=next;
-        config=omnirec::showRecord(config,set.action[hot::Record]);
-        if(!set.usesCapture()) status=0;
+        draft.key=0;
         refresh();
-        return true;
     }
-    bool change(hot::Binding candidate) {
+    void change(hot::Binding candidate) {
+        if(candidate.enabled() && ((reserved()&(1u<<candidate.key)) ||
+                                   set.conflict(index,candidate)!=hot::Count)) {
+            draft=candidate;
+            refresh();
+            return;
+        }
         auto next=set;
         next.action[index]=candidate;
-        return save(next);
+        save(next);
+    }
+    void adjustHold(unsigned step,bool final) {
+        auto b=current();
+        if(b.trigger!=hot::Long) return;
+        const bool changed=b.step!=step;
+        b.step=step;
+        if(final && changed) change(b);
+        else preview(b);
     }
     void cycle() {
         auto b=current();
         b.trigger=(b.trigger+1)%3;
-        const auto original=b.bits();
-        if(!set.resolve(index,b,reserved())) return warn(tr("Shortcut already in use"));
-        if(change(b) && original!=b.bits()) warn(tr("Shortcut reassigned"));
+        change(b);
     }
-    void choose(unsigned key) {
-        auto b=current();
-        if(!b.enabled()) return;
+    void choose(unsigned key,unsigned taps=2) {
+        const auto b=current();
+        if(!b.enabled() || (taps==3 && b.trigger!=hot::Tap)) return;
         if(reserved()&(1u<<key)) return warn(tr("Shortcut already in use"));
-        const bool repeat=b.key==key;
-        b.key=key;
-        if(b.click()) {
-            if(repeat) b.taps=5-b.taps;
-            else if(set.conflict(index,b)!=hot::Count) {
-                auto alternate=b;
-                alternate.taps=5-b.taps;
-                if(set.conflict(index,alternate)==hot::Count) b=alternate;
-            }
-        }
-        const auto owner=set.conflict(index,b);
-        if(owner==hot::Count) { change(b); return; }
-        // A partially overlapping chord cannot be exchanged for a different chord.
+        const auto candidate=choice(b,key,taps);
+        const auto owner=set.conflict(index,candidate);
+        if(draft.key || owner==hot::Count) return change(candidate);
+        // Swap only exact, saved gestures on deliberate selection.
         if(set.action[owner].key!=key) return warn(tr("Shortcut already in use"));
         tsl::changeTo<SwapShortcuts>(frame,set,index,owner,[this,owner] {
             save(set.exchanged(index,owner));
@@ -224,7 +307,7 @@ public:
     }
     tsl::elm::Element* createUI() override {
         frame=new Frame(shortcutTitle(index));
-        auto list=new List();
+        list=new List();
         title=new Heading(tr("Shortcut activation"));
         list->addItem(title);
         trigger=new AutoRow<tsl::elm::MiniListItem>(tr("Trigger mode"));
@@ -238,29 +321,28 @@ public:
         for(unsigned i=1;i<=6;++i) steps.push_back(shortcutHoldLabel(i));
         duration=new Duration(tr("Hold time"),"",steps,nullptr,nullptr,{},"",true,true);
         duration->setSimpleCallback([this](s16 step,s16) {
-            auto b=current();
-            if(b.trigger!=hot::Long || !duration->isFinalUpdate() || b.step==step+1) return;
-            b.step=step+1;
-            change(b);
+            adjustHold(step+1,duration->isFinalUpdate());
         });
         list->addItem(duration);
-        system=new KeyHeading(tr("System button"));
+        captureTitle=new KeyHeading(tr("Capture button"));
         combos=new KeyHeading(tr("Button combinations"));
-        list->addItem(system);
-        const auto blocked=reserved();
-        for(unsigned key:hot::order) {
-            if(key==hot::order[1]) list->addItem(combos);
-            if(blocked&(1u<<key)) continue;
-            auto item=new KeyChoice(glyph(key));
-            keys[key]=item;
-            if(key==omnirec::Capture) item->setRadioLabelSelector();
-            item->setClickListener([this,key](u64 down) {
+        list->addItem(captureTitle);
+        auto addChoice=[&](unsigned key,unsigned taps) {
+            auto* item=new KeyChoice(glyph(key));
+            item->setClickListener([this,key,taps](u64 down) {
                 if(!(down&HidNpadButton_A)) return false;
-                choose(key);
+                choose(key,taps);
                 return true;
             });
             list->addItem(item);
-        }
+            return item;
+        };
+        keys[omnirec::Capture]=addChoice(omnirec::Capture,2);
+        triple=addChoice(omnirec::Capture,3);
+        list->addItem(combos);
+        const auto blocked=reserved();
+        for(unsigned key:hot::order)
+            if(key!=omnirec::Capture && !(blocked&(1u<<key))) keys[key]=addChoice(key,2);
         refresh();
         frame->setContent(list);
         return frame;
@@ -277,6 +359,9 @@ class Shortcuts : public tsl::Gui {
     LocalBar<tsl::elm::NamedStepTrackBarV2>* interval=nullptr;
     tsl::elm::CustomDrawer* note=nullptr;
     u64 last=0;
+    static std::string captureHeading() {
+        return glyph(omnirec::Capture)+" "+tr("Capture button");
+    }
     void syncInterval() {
         if(!set.tapMask()) {
             if(capture) {
@@ -290,7 +375,7 @@ class Shortcuts : public tsl::Gui {
             return;
         }
         if(capture) return;
-        capture=new Heading(tr("Capture button"));
+        capture=new Heading(captureHeading());
         list->addItem(capture);
         std::vector<std::string> steps;
         for(unsigned i=0;i<=omnirec::GapMaxStep;++i) steps.push_back(std::to_string(omnirec::gapMs(i))+" ms");
@@ -304,15 +389,16 @@ class Shortcuts : public tsl::Gui {
                 capture->error(shortcutError(rc));
             } else {
                 gap=step;
-                capture->setText(tr("Capture button"));
+                capture->setText(captureHeading());
             }
         });
         list->addItem(interval);
+        constexpr int noteFont=15,noteBaseline=layout::afterFocus+noteFont;
         note=new tsl::elm::CustomDrawer([since=uiTime()](Renderer *r,s32 x,s32 y,s32 w,s32){
-            auto line=layout::fit(r,tr("Longer intervals delay screenshots"),int(w)-32,15,15);
-            paintLine(r,line,x+16,y+18,Renderer::a(tsl::style::color::ColorDescription),since);
+            auto line=layout::fit(r,tr("Longer intervals delay screenshots"),int(w)-32,noteFont,noteFont);
+            paintLine(r,line,x+16,y+noteBaseline,Renderer::a(tsl::style::color::ColorDescription),since);
         });
-        list->addItem(note,30);
+        list->addItem(note,noteBaseline+12);
     }
 public:
     Shortcuts(u32& raw,hot::Set& bindings,u8& state,u8& step):config(raw),set(bindings),status(state),gap(step) {}

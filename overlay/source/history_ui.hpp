@@ -8,7 +8,7 @@ class History : public tsl::Gui {
     hist::Selection marks;
     std::vector<int> offsets;
     std::vector<size_t> flights;
-    bool painting=false;
+    bool painting=false,refreshCopies=false;
     hist::Catalog catalog;
     Hold hold;
     DurationScan scan;
@@ -86,7 +86,7 @@ class History : public tsl::Gui {
     void openSelected() {
         scan.reset();
         if(hold.phase==Hold::Idle && selected<catalog.entries.size())
-            tsl::changeTo<RecordDetails>(catalog.entries[selected]);
+            tsl::changeTo<RecordDetails>(catalog.entries[selected],refreshCopies);
     }
     void prepareFlight() {
         flights.clear();
@@ -299,8 +299,8 @@ class History : public tsl::Gui {
                 r->drawLine(x+14,y+top+22,x+20,y+top+28,Renderer::a(ColorHighlight));
                 r->drawLine(x+20,y+top+28,x+32,y+top+14,Renderer::a(ColorHighlight));
             }
-            const bool badge=rec.parts.size()>1 || rec.duplicate;
-            const std::string badgeText=rec.duplicate?tr("Copy"):tr("Split");
+            const bool badge=rec.interrupted() || rec.parts.size()>1 || rec.duplicate;
+            const std::string badgeText=rec.interrupted()?tr("Interrupted"):rec.duplicate?tr("Copy"):tr("Split");
             const auto tag=layout::fit(r,badgeText,w/4,15);
             const int bw=std::max(46,tag.width+14);
             const auto line=layout::row(r,rangeText(rec),size,w-32-inset-(badge?bw+10:0),17,19);
@@ -310,7 +310,7 @@ class History : public tsl::Gui {
             lineAt(line.right,sx,top+28,rightTime && rec.length==tr("Unreadable")?errorInk():ColorHighlight,loadTime);
             if(badge) {
                 r->drawRoundedRect(x+bx,y+top+9,bw,25,6,Renderer::a(tsl::Color(3,5,5,15)));
-                lineAt(tag,bx+(bw-tag.width)/2,top+27,tsl::Color(12,15,14,15));
+                lineAt(tag,bx+(bw-tag.width)/2,top+27,rec.interrupted()?errorInk():tsl::Color(12,15,14,15),loadTime);
             }
             if(!showNames) {
                 const bool failed=rec.length==tr("Unreadable");
@@ -381,7 +381,8 @@ public:
         return frame;
     }
     void update() override {
-        if(shown!=showCount) {
+        if(refreshCopies || shown!=showCount) {
+            refreshCopies=false;
             shown=showCount; hold={}; repeatAt=0; dragged=true; reload();
         }
         // Both triggers belong to this viewport. Do not leak skips into other lists.

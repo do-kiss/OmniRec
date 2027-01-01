@@ -13,6 +13,7 @@ tmp=tempfile.TemporaryDirectory()
 src=Path(tmp.name)/'test.cpp'
 src.write_text(r'''
 #include "layout.hpp"
+static_assert(layout::afterFocus-6>=10);
 #include <cassert>
 using Measure=int(*)(const char*,int);
 struct Mock {
@@ -94,13 +95,6 @@ for f in sorted((root/'lang').glob('*.json')):
         test(372-24,16,d[heading],16)
     for cmd in ('Hold  to start','Hold  to cancel','Hold  to stop'):
         test(348,16,d['Recording']+'  '+d[cmd],16)
-    for hint in (d['Hold  to pause'],d['Hold  to resume']):
-        title=d['Recording']+'  '+d['Hold  to stop']+'  '+hint
-        # RecordingHeading first drops divider padding on wide system fonts.
-        if measure(title.encode(),14)>348:
-            test(348,16,title.replace('  ',''),13)
-        else:
-            test(348,16,title,14)
     for state in ('Locked','Toggle'):
         title=d['Controls   Auto-start']+' '+d[state]
         test(348,16,title,16)
@@ -109,45 +103,111 @@ for f in sorted((root/'lang').glob('*.json')):
         room=372-66+16-measure(value.encode(),20)
         assert measure(value.encode(),20)<=200, (code,key,value)
         test(room,23,d[key],18)
-    def submenu(key,value):
+    def submenu(key,value,inset=0):
         # Margins 19 px per side, native arrow and an 8 px gap.
-        room=372-38-8-measure(''.encode(),20)
+        room=372-38-8-measure(''.encode(),20)-inset
         test(room,23,d[key],20,value)
     for key in ('Settings','Visuals and haptics'):
         setting(key,'\uE14A')
     for label,choices in [('Settings',['After recording']),
                           ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
-                          ('Trigger mode',['Off','Tap','Hold'])]:
+                          ('Trigger mode',['Disabled','Press','Hold'])]:
         for v in choices: setting(label,d[v])
     combo='+++'
     setting('Shortcuts','\uE14A')
-    for key in ('Assignments','Shortcut activation','Shortcut reassigned','Button combinations','System button'):
+    for key in ('Assignments','Shortcut activation','Shortcut in use · Not saved','Button combinations','Capture button'):
         test(336,16,d[key],16)
-    test(346,24,d['Swap shortcuts?'])
-    test(164,20,' '+d['Cancel'])
-    test(164,20,' '+d['Swap'])
+    # Dialog inset, footer halves and two equal key columns around the arrow.
+    modal=400
+    body=modal-40
+    column=(body-36)//2
+    test(body,24,d['Swap shortcuts?'])
+    test(modal//2-32,20,''+u.get('GAP_2','  ')+d['Cancel'])
+    test(modal//2-32,20,''+u.get('GAP_2','  ')+d['Swap'])
+    test(28,20,'→',16)
     test(280-measure(d['{n} s'].replace('{n}','1.5').encode(),16),16,d['Hold time'],16)
+    # Nintendo Extended Capture occupies a single button cell, in every language.
+    capture='\ue0f5'
+    taps=[capture+' · '+d[key] for key in ('Double tap','Triple tap')]
+    holds=[capture+' · '+d['{n} s'].replace('{n}',s) for s in ('0.5','1','1.5','2','2.5','3')]
+    test(348,16,capture+' '+d['Capture button'],16)
     for name in ('Start / Stop','Pause / Resume','Save replay'):
         test(181,26,d[name])
+        test(body,16,d[name],16)
         test(322-measure(d[name].encode(),17),23,combo,18)
-        for v in (d['Off'],combo,d['Capture']+' · '+d['Double tap'],d['Capture']+' · '+d['Triple tap'],
-                  d['Capture']+' · '+d['{n} s'].replace('{n}','1.5'),combo+' · '+d['{n} s'].replace('{n}','2.5')):
-            test(156,17,v)
-            test(336-measure(v.encode(),16),16,d['Shortcut activation'],16)
+        for v in (d['Off'],combo,*taps,*holds,combo+' · '+d['{n} s'].replace('{n}','2.5')):
             submenu(name,v)
-    for taps in ('Double tap','Triple tap'):
-        test(302,23,d['Capture button'],20,d[taps]+' ✓')
+    # The preview is the second line in the fixed right-hand header, independent of list width.
+    for v in (d['No shortcut'],combo,*taps,*holds):
+        test(181,18,v,15)
+        if v!=d['No shortcut']: test(column,19,v,14)
+    for seconds in ('0.5','1','1.5','2','2.5','3'):
+        v=combo+' · '+d['{n} s'].replace('{n}',seconds)
+        test(181,18,v,15)
+        test(column,19,v,14)
+    for label in (capture,*taps):
+        test(302,23,label,18)
+        for name in ('Start / Stop','Pause / Resume','Save replay'):
+            test(322-measure(d[name].encode(),17),23,label,18)
+    for value in taps:
         for name in ('Start recording','Stop and save','Record now'):
-            test(306,23,d[name],20,d['Capture']+' · '+d[taps])
+            test(372-38-28,23,d[name],20,value)
     for label in ('Enable module','Starting'):
         test(372-66+16-28-measure(d[label].encode(),20),23,d['Start recording'],12)
     for action in ('Start recording','Stop and save','Record now'):
         test(372-38-28,23,d[action],20,d['No shortcut'])
-        for key in (d['Capture'],'+','++',combo):
+        for key in (capture,'+','++',combo):
             for seconds in ('0.5','1','1.5','2','2.5','3'):
                 test(372-38-28,23,d[action],20,key+' · '+d['{n} s'].replace('{n}',seconds))
     submenu('Recording visibility','5 / 6')
+    # X occupies the status row in both views, even when a file is loading.
+    for status,action in (('Ready','Last recording'),('Last recording','Current status')):
+        hint=' '+d[action]
+        limit=363*55//100
+        test(limit,17,hint,13)
+        hw=next(measure(hint.encode(),font) for font in range(17,12,-1)
+                if measure(hint.encode(),font)<=limit)
+        test(331-hw-14,19,d[status],15)
+        # Long errors can scroll and shake inside the remaining column.
+        assert 331-hw-14>110
+        check(measure,331-hw-14,19,15,d['Saved · Rename failed'].encode(),None,None)
+    # The live status is independent of the format row and has a fixed right-hand hint.
+    for state,action in (('Recording now','Hold  to pause'),('Paused','Hold  to resume')):
+        hint=d[action]
+        limit=363*55//100
+        test(limit,17,hint,13)
+        hw=next(measure(hint.encode(),font) for font in range(17,12,-1)
+                if measure(hint.encode(),font)<=limit)
+        test(331-hw-14,19,d[state],15)
+        # A shaking error still has a separate, clipped viewport.
+        assert 331-hw-14>100
+        check(measure,331-hw-14,19,15,d['Wait for recording and saving to finish'].encode(),None,None)
+    if code=='zh-cn':
+        assert d['Recording now']=='录制中' and d['Recording']=='录制'
+        assert d['Capture button']=='截图键'
+    assert not any(c in d['Recording now'] for c in '·・')
+    for clock,value in (('--:--:--',d['Reading…']),('00:08:26','251.79 MiB'),('100:59:59','1024.00 GiB')):
+        test(331,44,clock,19,value)
+    for left in ('00:00:00','00:00:01','03:59:59','04:00:00'):
+        test(372-38-28,23,d['Timer left'],20,left)
+    divider='～' if code.startswith('zh-') else ' – '
+    for end in ('23:59','12-31 23:59','2027-01-01 00:07'):
+        test(331,18,d['Recorded'],19,'2026-12-30 23:58'+divider+end)
+    test(331,18,d['Video format'],19,'1080p · 59.94 FPS')
+    test(331,18,d['Video format'],19,d['Mixed']+' · 59.94 FPS')
+    for val in (d['Off'],'04:00:00'): submenu('Stop timer',val,28)
+    test(181,26,d['Stop timer'])
+    test(348,16,d['Recording duration'],14)
+    test(348,16,d['Quick pick']+'   '+d['Cycle'],14)
+    for unit in ('Hours','Minutes','Seconds'): test(114,18,d[unit])
+    for num in (5,10,15,30,60): test(62,17,d['{n} min'].replace('{n}',str(num)))
+    for num in (1,2,3): test(113,16,d['Custom {n}'].replace('{n}',str(num)))
+    for value in ('00:03:00','04:00:00'): test(113,22,value)
+    test(354,17,d['Set at least 1 second'],14)
+    test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d['Turn off timer'])
+    for status in ('Copy saved','Low space','Recovery failed'):
+        test(306,23,d['Recover a copy'],20,d[status])
     for k in ('Other overlays','Recorded badge','Volume bar','Quick settings','Power menu'):
         for option in ('On','Off'): setting(k,d[option])
     setting('Max resolution','1080p')
@@ -183,7 +243,7 @@ for f in sorted((root/'lang').glob('*.json')):
         test(388,23,'  '+d['Multi-select'],23,'  '+d[right],'  '+d['Details'])
     for state in ('On','Off'): test(278,20,d['Runtime log'],20,d[state])
     test(280-measure(b'400 ms',16),16,d['Tap interval'])
-    test(350,15,d['Longer intervals delay screenshots'])
+    test(331,15,d['Longer intervals delay screenshots'],15)
     test(388,23,'  '+u['BACK'],23,'  '+u['OK'],'  '+d['Preview'])
     # Preserve compact feedback labels and check the arrow column separately.
     def feedback_row(key,value):
@@ -256,7 +316,7 @@ for f in sorted((root/'lang').glob('*.json')):
     for k in ('Countdown','Hold time'):
         for val in ('0.5','1','1.5','2','2.5','3','4','5'):
             test(280-measure(d['{n} s'].replace('{n}',val).encode(),16),16,d[k])
-    for k in ('Enable module' ,'After recording','Capture button'):
+    for k in ('Enable module','After recording'):
         assert measure(d[k].encode(),20)<306,(code,k)
     assert check(measure,160,19,0,('長い名前é'*40).encode(),None,None)&2
 print(f'{count} layouts, {scaled} scaled, {limited} scrolling, all bounds OK')

@@ -41,8 +41,8 @@ template<size_t N> unsigned choice(View v,const char *const (&values)[N]) {
     for(unsigned i=0;i<N;i++) if(v==values[i]) return i;
     return N;
 }
-inline unsigned number(View v) {
-    if(v.empty() || v.size()>4) return ~0u;
+inline unsigned number(View v,unsigned digits=4) {
+    if(v.empty() || v.size()>digits) return ~0u;
     unsigned n=0;
     for(char c:v) {
         if(c<'0' || c>'9') return ~0u;
@@ -57,6 +57,7 @@ struct Config {
     bool showNames=true,logging=false;
     feedback::Profile controller{};
     bool rightTime=false;
+    timer::QuickPicks timerPicks{};
 };
 inline constexpr Config DefaultConfig{};
 static_assert([] {
@@ -117,6 +118,11 @@ inline bool readBinding(View v,shortcut::Binding& b) {
     b={uint8_t(choice(part[0],keys)),uint8_t(choice(part[1],triggers)),uint8_t(ms/500),uint8_t(taps)};
     return b.valid();
 }
+inline constexpr const char *timerChoices[]={"5min","10min","15min","30min","60min","custom_1","custom_2","custom_3","none"};
+inline constexpr const char *timerSlots[]={"custom_1_seconds","custom_2_seconds","custom_3_seconds"};
+static_assert(sizeof timerChoices/sizeof *timerChoices==timer::QuickPicks::Count+1);
+static_assert(sizeof timerSlots/sizeof *timerSlots==timer::QuickPicks::Custom);
+inline constexpr size_t ConfigBytes=1280;
 inline bool decode(View text,Config& out) {
     bool showNames=true,logging=false;
     bool rightTime=false;
@@ -126,12 +132,15 @@ inline bool decode(View text,Config& out) {
     auto& raw=prefs.config;
     uint64_t seen=0;
     unsigned basis=0,format=0;
+    timer::QuickPicks picks{};
     auto read=[&](View section,View key,View v) {
         unsigned field=0;
-        const auto n=number(v);
+        const auto n=number(v,(key=="stop_seconds" || section=="timer")?5:4);
         const auto flag=choice(v,flags);
         if(section=="recording") {
-            if(key=="format" && (v=="mp4" || v=="mkv")) {
+            if(key=="stop_seconds" && timer::valid(n)) {
+                field=44; prefs.stopSeconds=n;
+            } else if(key=="format" && (v=="mp4" || v=="mkv")) {
                 field=16; prefs.mp4=v=="mp4";
             } else if(const auto layer=choice(key,layerKeys); layer<LayerCount && flag<2) {
                 field=21+layer;
@@ -146,6 +155,14 @@ inline bool decode(View text,Config& out) {
                 field=3; if(n==30) raw|=128;
             } else if(key=="audio" && flag<2) {
                 field=4; if(!flag) raw|=8;
+            }
+        } else if(section=="timer") {
+            if(key=="selected") {
+                const auto index=choice(v,timerChoices);
+                if(index>timer::QuickPicks::None) return false;
+                field=45; picks.selected=index;
+            } else if(const auto i=choice(key,timerSlots); i<timer::QuickPicks::Custom && n && timer::valid(n)) {
+                field=46+i; picks.custom[i]=n;
             }
         } else if(section=="shortcut") {
             if(key=="replay" && choice(v,replayModes)<3) {
@@ -213,7 +230,7 @@ inline bool decode(View text,Config& out) {
     };
     if(!parse(text,read) || (seen&0xff9e)!=0xff9e) return false;
     if(seen&(7ull<<40)) {
-        if((seen>>40)!=7 || (seen&(0x60ull|(1ull<<17)|(3ull<<(28+feedback::Count))))) return false;
+        if(((seen>>40)&7)!=7 || (seen&(0x60ull|(1ull<<17)|(3ull<<(28+feedback::Count))))) return false;
     } else {
         // Existing INIs store the start key and a single replay gesture.
         if((seen&0x60)!=0x60) return false;
@@ -231,24 +248,28 @@ inline bool decode(View text,Config& out) {
     raw=showRecord(raw,prefs.bindings.action[0]);
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
-    out={prefs,showNames,logging,profile,rightTime};
+    out={prefs,showNames,logging,profile,rightTime,picks};
     return true;
 }
 inline bool encode(const Config& config,char *buf,size_t capacity) {
     const auto& prefs=config.recording;
     const auto raw=prefs.config,rule=naming(raw);
-    if(!valid(raw) || !prefs.bindings.valid() || prefs.countdownAlpha>100 || prefs.gapStep>GapMaxStep) return false;
+    if(!valid(raw) || !prefs.bindings.valid() || !timer::valid(prefs.stopSeconds) || prefs.countdownAlpha>100 || prefs.gapStep>GapMaxStep) return false;
+    const auto& picks=config.timerPicks;
+    if(!picks.valid()) return false;
     auto enabled=[&](VideoLayer layer){return flags[bool(prefs.layers&layerBit(layer))];};
     const auto& a=prefs.bindings.action;
     int n=std::snprintf(buf,capacity,
-        "[recording]\nquality = %s\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\ninclude_menu = %s\ninclude_overlays = %s\ninclude_badge = %s\ninclude_volume = %s\ninclude_quick_settings = %s\ninclude_power_menu = %s\n\n"
+        "[recording]\nquality = %s\nstop_seconds = %u\nresolution = %u\nfps = %u\naudio = %s\nformat = %s\ninclude_menu = %s\ninclude_overlays = %s\ninclude_badge = %s\ninclude_volume = %s\ninclude_quick_settings = %s\ninclude_power_menu = %s\n\n"
+        "[timer]\nselected = %s\ncustom_1_seconds = %u\ncustom_2_seconds = %u\ncustom_3_seconds = %u\n\n"
         "[shortcut]\nrecord = %s,%s,%u,%u\npause = %s,%s,%u,%u\nreplay = %s,%s,%u,%u\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
         "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\ntop_right = %s\n\n[diagnostics]\nlogging = %s\n",
-        qualities[raw&3],resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
+        qualities[raw&3],unsigned(prefs.stopSeconds),resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
         enabled(VideoLayer::Menu),enabled(VideoLayer::Overlays),enabled(VideoLayer::Badge),
         enabled(VideoLayer::Volume),enabled(VideoLayer::Quick),enabled(VideoLayer::Power),
+        timerChoices[picks.selected],unsigned(picks.custom[0]),unsigned(picks.custom[1]),unsigned(picks.custom[2]),
         keys[a[0].key],triggers[a[0].trigger],unsigned(a[0].step*500),unsigned(a[0].taps),
         keys[a[1].key],triggers[a[1].trigger],unsigned(a[1].step*500),unsigned(a[1].taps),
         keys[a[2].key],triggers[a[2].trigger],unsigned(a[2].step*500),unsigned(a[2].taps),
@@ -281,12 +302,12 @@ template<class FS> bool recover() {
     return true;
 }
 template<class FS> bool readConfig(Config& out) {
-    char text[1024];
+    char text[ConfigBytes];
     const auto n=FS::read(file,text,sizeof text);
     return n && decode({text,n},out);
 }
 template<class FS> bool save(const Config& config) {
-    char text[1024];
+    char text[ConfigBytes];
     if(!encode(config,text,sizeof text) || !recover<FS>()) return false;
     if(!FS::missing(temp) && !FS::remove(temp)) return false;
     if(!FS::write(temp,text)) return false;

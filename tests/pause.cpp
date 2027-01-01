@@ -65,6 +65,7 @@ os::Event commandWake,resumeWake;
 
 int main(int argc,char** argv) {
     assert(argc==4);
+    rec.recordingId[0]=0x77;
     rec.mp4=rec.sink.mp4=!strcmp(argv[1],"mp4");
     rec.rate=atoi(argv[2]);
     rec.soundEnabled=atoi(argv[3]);
@@ -101,13 +102,14 @@ int main(int argc,char** argv) {
     waitForCommand();
     assert(now==initial+220000 && !commandWake.signalled);
     pauseControl(7);
-    assert(!suspended); // no file yet
+    assert(!suspended && !limitReached(60,nowMs()+90000)); // no file yet
     for(unsigned segment=0;segment<=100;segment++) {
         const auto t=now;
         if(segment) {
             sound(0xfe);
             picture(1); // a late P frame cannot open the splice
             assert(rec.waiting && frozenMs && rec.metrics.frames==segment*12);
+            assert(!limitReached(60,nowMs()+90000));
         }
         for(unsigned i=0;i<12;i++) {
             now=t+i*1000000ULL/rec.rate;
@@ -115,6 +117,12 @@ int main(int argc,char** argv) {
             picture(i);
             assert(!rec.waiting && !frozenMs && rec.opened && rec.partIndex==1);
             assert(omnirec::feedback::recording);
+            assert(!limitReached(60,nowMs()) && !limitReached(0,nowMs()+600000));
+            if(!i) {
+                const auto left=60000-segment*12000/rec.rate;
+                assert(!limitReached(60,nowMs()+left-1));
+                assert(limitReached(60,nowMs()+left));
+            }
         }
         // Simulate an interrupted header/body pair and a quick resume while
         // the encoder still owns its source and borrowed storage ring.
@@ -127,7 +135,7 @@ int main(int argc,char** argv) {
         const auto ms=(segment+1)*12000/rec.rate;
         assert(frozenMs==ms && rec.sink.syncs==segment+1);
         now+=segment%2?30000000:120000;
-        assert(duration()==ms/1000);
+        assert(duration()==ms/1000 && !limitReached(60,nowMs()+90000));
         if(segment==100) break; // save directly from pause
         assert(!resumeWake.signalled);
         const auto resumedAt=now;
@@ -159,6 +167,12 @@ int main(int argc,char** argv) {
         assert(wakes==(rec.soundEnabled?segment+1:0));
         g_tx_net=true;
     }
+    FILE *interrupted=fopen("interrupted","wb");
+    const auto size=rec.sink.position();
+    assert(interrupted && !fseek(rec.sink.file,0,SEEK_SET));
+    char temp[16384];
+    while(auto n=fread(temp,1,sizeof temp,rec.sink.file)) assert(fwrite(temp,1,n,interrupted)==n);
+    assert(!fclose(interrupted) && !fseek(rec.sink.file,size,SEEK_SET));
     assert(rec.close() && rec.totalMediaMs==1212000/rec.rate);
     assert(rec.metrics.frames==1212 && !rec.metrics.gapCount && rec.partIndex==1);
     if(rec.soundEnabled) assert(rec.metrics.endDeltaMs()==0 && rec.metrics.trimmed==96000);

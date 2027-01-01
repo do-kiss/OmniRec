@@ -17,6 +17,8 @@ c++ -O2 -std=c++20 -I../common -I../sysmodules/sys-omnirec/source -I../overlay/s
 "$py" background.py
 "$py" capture_button.py
 "$py" shortcut_ui.py
+"$py" home_pause.py
+"$py" timer.py
 "$py" mapping_probe.py
 "$py" resident.py
 "$py" managed_session.py

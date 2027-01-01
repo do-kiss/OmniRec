@@ -60,7 +60,7 @@ constexpr bool overlap(Binding a,Binding b) {
     const auto both=masks[a.key]&masks[b.key];
     return both==masks[a.key] || both==masks[b.key];
 }
-// Identical to the order in the chooser. Capture has three separate slots.
+// The chooser expands Capture into the gestures available in the selected mode.
 inline constexpr uint8_t order[]={Capture,1,6,7,8,2,9,10,11,12,13,4,14,15,16,17,18,19,20,21,22,3,23,24,25,26,27,28,29,30};
 static_assert(sizeof order==KeyCount-1);
 struct Set {
@@ -93,24 +93,6 @@ struct Set {
         Set result=*this;
         for(auto& b:result.action) if(!b.capture() && (reserved & (1u<<b.key))) b.trigger=Off;
         return result;
-    }
-    // Mode changes can only reassign the edited action. A deliberate key
-    // choice is handled separately, so it never silently moves a binding.
-    constexpr bool resolve(unsigned index,Binding& candidate,uint32_t reserved) const {
-        if(!candidate.enabled()) return true;
-        unsigned start=0;
-        while(start<sizeof order && order[start]!=candidate.key) ++start;
-        auto free=[&] { return !(reserved & (1u<<candidate.key)) && conflict(index,candidate)==Count; };
-        for(unsigned i=0;i<sizeof order;++i) {
-            candidate.key=order[(start+i)%sizeof order];
-            if(free()) return true;
-            if(candidate.click()) {
-                candidate.taps=5-candidate.taps;
-                if(free()) return true;
-                candidate.taps=5-candidate.taps;
-            }
-        }
-        return false;
     }
     constexpr Set exchanged(unsigned a,unsigned b) const {
         Set result=*this;

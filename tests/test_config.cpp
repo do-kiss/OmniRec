@@ -12,7 +12,7 @@ struct FailRename : OverlayFile {
     }
 };
 int main() {
-    char buffer[1024];
+    char buffer[ConfigBytes];
     for(unsigned i=0;i<24000;i++) {
         unsigned raw=withMode((i%3)|((i&7)<<2 & 12)|((i&24)<<4),i%KeyCount);
         raw=withTransparency(withCountdown(raw,i%6),i%101);
@@ -23,10 +23,13 @@ int main() {
         for(unsigned j=0;j<3;++j) {
             auto b=shortcut::Binding{uint8_t(1+(i+11*j)%(KeyCount-1)),uint8_t((i/7+j)%3),
                                      uint8_t(1+(i/3+j)%6),uint8_t(2+(i+j)%2)};
-            assert(keys.resolve(j,b,0));
+            // Generate conflict-free samples without changing the gesture being tested.
+            while(keys.conflict(j,b)!=shortcut::Count) b.key=uint8_t(b.key%(KeyCount-1)+1);
             keys.action[j]=b;
         }
         input.recording.config=showRecord(raw,keys.action[0]);
+        input.recording.stopSeconds=i%(timer::MaxSeconds+1);
+        input.timerPicks={{uint16_t(1+i%timer::MaxSeconds),uint16_t(1+i/2),uint16_t(1+i/3)},uint8_t(i%9)};
         input.logging=bool(i%3);
         input.rightTime=i&2;
         input.recording.layers=i&AllLayers;
@@ -47,20 +50,38 @@ int main() {
         assert(input.recording.mp4==out.recording.mp4 && input.recording.layers==out.recording.layers);
         assert(keys.pack()==out.recording.bindings.pack());
         assert(input.recording.gapStep==out.recording.gapStep);
+        assert(input.recording.stopSeconds==out.recording.stopSeconds);
+        assert(input.timerPicks==out.timerPicks);
         assert(input.rightTime==out.rightTime);
         assert(input.showNames==out.showNames && input.logging==out.logging);
     }
     // Longest labels, three long combinations, and custom controller
-    // feedback must still fit the 1 KiB INI buffer on every device.
+    // feedback must still fit the shared INI buffer on every device.
     Config large{};
     auto &prefs=large.recording;
     prefs.config=withMode(withPosition(withTransparency(withNaming(Default|4|8|256,9|128),100),4),30);
-    prefs.layers=0; prefs.countdownAlpha=100;
+    prefs.layers=0; prefs.countdownAlpha=100; prefs.stopSeconds=timer::MaxSeconds;
     prefs.bindings={{{30,shortcut::Long,6,3},{6,shortcut::Long,6,3},{16,shortcut::Long,6,2}}}; large.rightTime=true;
+    prefs.config=showRecord(prefs.config,prefs.bindings.action[0]);
     for(auto& e:large.controller.scenes) e={feedback::Triple,100,feedback::Heart,5,15,4};
     large.controller.scenes[feedback::Running]={feedback::Silent,100,feedback::Heart,1,15,4};
     large.controller.scenes[feedback::Countdown]={feedback::Triple,100,feedback::Heart,1,15,4,feedback::EachSecond};
+    large.timerPicks={{14400,14400,14400},7};
     assert(encode(large,buffer,sizeof buffer));
+    Config parsed{};
+    assert(decode(buffer,parsed) && parsed.recording.stopSeconds==14400 && parsed.timerPicks==large.timerPicks);
+    const std::string encoded(buffer);
+    auto invalidLimit=encoded;
+    invalidLimit.replace(invalidLimit.find("14400"),5,"14401");
+    assert(!decode(invalidLimit,parsed));
+    for(auto invalid:{"selected = nope","custom_1_seconds = 14401","custom_2_seconds = -1",
+                      "custom_3_seconds = 0","custom_3_seconds = 123456","custom_4_seconds = 10",
+                      "selected = 5min\nselected = custom_1"}) {
+        auto text=encoded;
+        const auto at=text.find("[timer]");
+        text.replace(at,text.find("[shortcut]")-at,std::string("[timer]\n")+invalid+"\n");
+        assert(!decode(text,parsed));
+    }
     Config old{};
     std::string legacy(buffer);
     auto pos=legacy.find("record =");
@@ -78,6 +99,8 @@ int main() {
     Config first{};
     first.controller.scenes[feedback::Countdown].strength=0;
     assert(!fs::exists(file) && load<OverlayFile>(first));
+    assert(!first.recording.stopSeconds && !first.timerPicks.selected);
+    for(auto value:first.timerPicks.custom) assert(value==180);
     for(unsigned i=0;i<feedback::Count;i++) {
         const auto &e=first.controller.scenes[i];
         assert(e.valid(i) && e.strength==70 && e.repeats==1 && e.brightness==10 && e.speed==2);
@@ -151,6 +174,19 @@ int main() {
     const feedback::Effect expected{feedback::Double,73,feedback::Breathe,4,7,4};
     assert(disk.controller.scenes[feedback::Start].pack()==expected.pack());
     assert(!saveRecording(updateRequest(Default,101)));
+    assert(saveRecording(timer::request(30)) && !saveRecording(timer::request(14401)));
+    assert(readConfig<OverlayFile>(disk) && disk.recording.stopSeconds==30);
+    timer::QuickPicks picks{{30,14400,30},7};
+    assert(saveTimerPicks(picks));
+    assert(readConfig<OverlayFile>(disk) && disk.recording.stopSeconds==30 && disk.timerPicks==picks);
+    assert(disk.showNames && disk.rightTime && disk.logging && disk.controller.scenes[feedback::Start].pack()==expected.pack());
+    assert(saveRecording(timer::request(0)));
+    assert(readConfig<OverlayFile>(disk) && !disk.recording.stopSeconds && disk.timerPicks==picks);
+    assert(saveRecording(timer::request(14400)) && saveRecording(timer::request(0)));
+    assert(readConfig<OverlayFile>(disk) && !disk.recording.stopSeconds && disk.timerPicks==picks);
+    assert(!saveTimerPicks({{14401,180,180},5}) && !saveTimerPicks({{180,180,180},9}));
+    assert(change<OverlayFile>(&disk.recording,nullptr) && saveHistory(true,true));
+    assert(readConfig<OverlayFile>(disk) && disk.timerPicks==picks);
     fs::rename(file,backup);
     assert(loadHistory(mode,rightTime) && mode);
     mode=false;

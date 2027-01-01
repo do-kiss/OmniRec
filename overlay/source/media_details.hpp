@@ -139,6 +139,7 @@ public:
     Stats info{};
     bool isMp4=false;
     bool done() const { return phase==Complete; }
+    uint64_t firstCluster() const { return phase==Clusters?cursor:0; }
     unsigned progress() const {
         return phase==Sizes?unsigned((info.frames-left)*100ULL/info.frames):
                phase==Clusters?unsigned(cursor*100/limit):0;

@@ -183,12 +183,13 @@ static void saveCard(HudPixel *buf,unsigned state,unsigned seconds,int age,int r
     const float grow=ease(age/335.f);
     const float rise=ease((age-70)/290.f);
     // The returned disc expands in place. The white rim becomes a spinner.
-    const int compact=inset!=0;
-    const int half=compact?80:SaveHalfHeight;
+    const int half=SaveHalfHeight-inset;
+    const int compact=half<=80;
     const int w=32+(int)((SaveHalfWidth-32)*grow+.5f),h=32+(int)((half-32)*grow+.5f);
     rounded(buf,152-w,128-h,2*w,2*h,32-(int)(10*grow),mixPixel(0xe211,0xf211,grow));
-    const int center=compact?86:78;
-    const float cy=128+(center-128)*rise,rad=22+(compact?2:9)*grow;
+    // Leave space above the spinner in the shorter home panel.
+    const int center=compact?87:(inset?82:78);
+    const float cy=128+(center-128)*rise,rad=22+(compact?1:9)*grow;
     const float dissolve=ease(age/205.f);
     if(dissolve<1) pip(buf,152,cy,15*(1-dissolve),0,0,(seconds&SaveFromPause)?PauseAmber:0xf33f);
     seconds&=~SaveFromPause;

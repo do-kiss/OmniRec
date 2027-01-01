@@ -23,6 +23,12 @@ struct Sink : IndexSink {
 void controls() {
     using namespace omnirec;
     static_assert(RecordHold::durationNs==800000000);
+    static_assert(timer::MaxSeconds==14400 && timer::valid(14400) && !timer::valid(14401));
+    static_assert(!timer::due(500,14400499,14400) && timer::due(500,14400500,14400));
+    static_assert(timer::shown(300,false,640)==300 && timer::shown(300,true,28)==272);
+    static_assert(timer::shown(300,true,301)==0 && timer::shown(0,true,999)==0);
+    static_assert(!timer::due(500,1499,1) && timer::due(500,1500,1));
+    static_assert(!timer::due(0,1500,1) && !timer::due(500,1500,0));
     for(unsigned command:{1u,2u,4u}) {
         RecordHold h;
         auto sample=[&](uint64_t ms,bool pressed,bool held,unsigned mode){
@@ -65,7 +71,7 @@ void controls() {
         assert(sample(2200,false,true,true,true)==(paused?PauseRecording:ResumeRecording));
         assert(!sample(2210,false,true) && !x.hold.command);
         assert(!sample(2300,false,false));
-        // Leaving the row, another gesture or a remote toggle cancels X.
+        // Unavailable recording, another gesture or a remote toggle cancels X.
         for(bool remote:{true,false}) {
             assert(!sample(2400,true,true));
             assert(!sample(2700,false,true,remote,remote) && !x.hold.fill);
@@ -78,7 +84,7 @@ void controls() {
         assert(!sample(4000,true,true));
         assert(sample(4517,false,true)==expected);
     }
-    puts("Home X: 500 ms pause and resume, early release, repeat, focus and remote state changes OK");
+    puts("Home X: 500 ms pause and resume, early release, repeat, availability and remote state changes OK");
     assert(valid(Default) && resolution(Default)==720 && fps(Default)==60 && qp(Default)==24);
     assert(countdown(Default)==3 && position(Default)==2 && capsuleStep(Default)==3);
     for(unsigned step=0;step<=6;++step) {
@@ -356,17 +362,19 @@ static void shortcuts() {
     auto b=set.action[0];
     b.trigger=sc::Tap;
     const auto reserved=blockedBy(UltraDefault);
-    assert(set.resolve(0,b,reserved) && b.key==6 && b.trigger==sc::Tap && b.step==3);
-    b=set.action[0]; b.trigger=sc::Tap;
-    assert(!set.resolve(0,b,~0u));
-    set.action[2].trigger=sc::Off;
-    b=set.action[0]; b.trigger=sc::Tap;
-    assert(set.resolve(0,b,reserved) && b.key==Capture && b.taps==3);
-    assert(set.action[1].bits()==defaults.action[1].bits() && !set.action[2].enabled());
-    set.action[0]=b;
-    b=set.action[2]; b.trigger=sc::Tap;
-    assert(set.resolve(2,b,reserved) && b.key==6);
-    assert(set.action[0].taps==3 && set.action[1].taps==2);
+    assert(set.conflict(sc::Record,b)==sc::Pause);
+    assert(b.key==Capture && b.taps==2 && set.pack()==defaults.pack());
+    b.taps=3;
+    assert(set.conflict(sc::Record,b)==sc::Replay);
+    set.action[sc::Replay].trigger=sc::Off;
+    assert(set.conflict(sc::Record,b)==sc::Count);
+    b=set.action[sc::Pause]; b.trigger=sc::Long;
+    for(unsigned step=1;step<=6;++step) {
+        b.step=step;
+        assert(set.conflict(sc::Pause,b)==sc::Record);
+    }
+    b.trigger=sc::Off;
+    assert(set.conflict(sc::Pause,b)==sc::Count);
     set=defaults;
     set.action[0].key=2;
     for(unsigned a=0;a<3;++a) for(unsigned other=0;other<3;++other) {
@@ -385,9 +393,12 @@ static void shortcuts() {
             assert(sc::Binding::from(x.bits()).bits()==x.bits());
             sc::Set test=defaults;
             test.action[0]=y;
-            auto chosen=x;
-            assert(test.resolve(1,chosen,reserved));
-            assert(!sc::overlap(chosen,y) && !conflicts(chosen.key,UltraDefault));
+            const auto original=test.pack();
+            assert(test.conflict(1,x)==(sc::overlap(x,y)?sc::Record:
+                   sc::overlap(x,defaults.action[2])?sc::Replay:sc::Count));
+            assert(test.pack()==original);
+            test.action[1]=x;
+            assert(test.available(reserved).action[1].enabled()==!conflicts(key,UltraDefault));
         }
     }
     ShortcutInput input;
@@ -410,6 +421,6 @@ static void shortcuts() {
         assert(input.sample(set,mask,false,0,false,6110)==(1u<<i));
         assert(!input.sample(set,mask,false,0,true,6120));
     }
-    puts("Independent shortcuts, automatic allocation, swaps, overlaps, click counts, hold and instant chords OK");
+    puts("Independent shortcuts, conflict detection, swaps, overlaps, click counts, hold and instant chords OK");
 }
 int main(){ shortcuts(); pauseTransitions(); debugBudget(); capturePolicy(); controls(); simulate(30); simulate(60); }

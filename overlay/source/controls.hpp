@@ -130,33 +130,36 @@ public:
 class SubmenuRow : public AutoRow<SettingItem,false,12> {
     int measured=0,arrow=0;
     static constexpr int gap=8;
-    s32 valueReservedWidth(Renderer*) override { return value.width+gap+arrow+66; }
+    s32 valueReservedWidth(Renderer*) override { return value.width+arrow+66; }
     void drawValue(Renderer* r,s32,bool clicked) override {
         const int right=getX()+getWidth()-19;
         const auto icon=isLocked?tsl::unfocusedColor:clicked?tsl::clickTextColor:
             m_focused && ult::useSelectionText?tsl::selectedTextColor:tsl::defaultTextColor;
-        r->drawString(ult::DROPDOWN_SYMBOL,false,right-arrow,
+        if(arrow) r->drawString(ult::DROPDOWN_SYMBOL,false,right-arrow+gap,
             r->getVerticalCenterBaseline(getY(),m_listItemHeight,20),20,icon);
-        const auto ink=isLocked?tsl::unfocusedColor:m_flags.m_hasCustomValueColor?m_customValueColor:
+        // A read-only status, such as the live timer, keeps its accent.
+        const bool custom=m_flags.m_hasCustomValueColor && (!isLocked || !arrow);
+        const auto ink=custom?m_customValueColor:isLocked?tsl::unfocusedColor:
             m_focused && ult::useSelectionValue?(clicked?tsl::clickTextColor:tsl::selectedValueTextColor):
             faintValue()?tsl::offTextColor:tsl::onTextColor;
-        paintLine(r,value,right-arrow-gap-value.width,
+        paintLine(r,value,right-arrow-value.width,
             r->getVerticalCenterBaseline(getY(),m_listItemHeight,value.font),ink,0,97,647,true,
             isLocked?nullptr:mutedParts());
     }
 protected:
     virtual const std::vector<std::string>* mutedParts() const { return nullptr; }
-public:
-    using AutoRow::AutoRow;
-    void draw(Renderer* r) override {
-        // Labels are fixed for the lifetime of a page. Measure before
-        // AutoRow temporarily hides the title for its custom draw pass.
-        if(measured!=getWidth() || value.text!=m_value) {
-            measured=getWidth();
-            arrow=layout::width(r,ult::DROPDOWN_SYMBOL,20);
-            value=layout::row(r,m_text_clean,m_value,measured-38-gap-arrow,23,20).right;
+    void setSubmenuTitle(const char *title) { setText(title); measured=0; }
+    void drawSubmenu(Renderer* r,int inset,bool showArrow=true) {
+        // Measure both labels before AutoRow temporarily hides the title.
+        if(measured!=int(getWidth())-inset || value.text!=m_value || bool(arrow)!=showArrow) {
+            measured=int(getWidth())-inset;
+            arrow=showArrow?layout::width(r,ult::DROPDOWN_SYMBOL,20)+gap:0;
+            value=layout::row(r,m_text_clean,m_value,measured-38-arrow,23,20).right;
             m_maxWidth=0;
         }
-        AutoRow::draw(r);
+        AutoRow::drawInset(r,inset);
     }
+public:
+    using AutoRow::AutoRow;
+    void draw(Renderer* r) override { drawSubmenu(r,0); }
 };

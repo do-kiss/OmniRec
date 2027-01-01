@@ -5,6 +5,9 @@
 
 // Measure with the active renderer, including Switch private-use button glyphs.
 namespace layout {
+// Ultrahand draws the focus outline 6 px below a row. Leave 11 px of clear space.
+constexpr int afterFocus=6+11;
+
 struct Line { std::string text; int font,width,overflow=0; };
 template<class R>
 int width(R* r,const std::string& text,int font) {

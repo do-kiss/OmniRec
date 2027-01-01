@@ -52,6 +52,33 @@ constexpr uint32_t PauseRecording=7,ResumeRecording=8;
 constexpr uint32_t showRecord(uint32_t raw,shortcut::Binding b) {
     return withHoldStep(withMode(raw,b.enabled()?b.key:0),b.trigger==shortcut::Long?b.step:0);
 }
+namespace timer {
+constexpr unsigned MaxHours=4,MaxSeconds=MaxHours*3600;
+static_assert(MaxSeconds<=UINT16_MAX);
+constexpr bool valid(unsigned seconds) { return seconds<=MaxSeconds; }
+// UI memory is separate from the armed stop time. Slot identity matters even
+// when a custom duration equals another slot or a built-in preset.
+struct QuickPicks {
+    static constexpr unsigned minutes[]={5,10,15,30,60};
+    static constexpr unsigned Fixed=sizeof minutes/sizeof *minutes,Custom=3,Count=Fixed+Custom,None=Count;
+    static constexpr uint16_t DefaultSeconds=3*60;
+    uint16_t custom[Custom]{DefaultSeconds,DefaultSeconds,DefaultSeconds};
+    uint8_t selected=0;
+    constexpr bool operator==(const QuickPicks&) const = default;
+    constexpr bool valid() const {
+        for(auto seconds:custom) if(!seconds || !timer::valid(seconds)) return false;
+        return selected<=None;
+    }
+};
+// Uses the same first-frame and pause-adjusted seconds as the elapsed clock.
+constexpr unsigned shown(unsigned limit,bool live,uint64_t elapsed) {
+    return !live?limit:elapsed>=limit?0u:limit-unsigned(elapsed);
+}
+constexpr uint64_t request(unsigned seconds) { return (0xeeULL<<56)|(2ULL<<32)|seconds; }
+constexpr bool due(uint64_t startMs,uint64_t nowMs,unsigned seconds) {
+    return seconds && startMs && nowMs>=startMs && nowMs-startMs>=seconds*1000ULL;
+}
+}
 struct Preferences {
     uint32_t config=Default;
     uint32_t countdownAlpha=DefaultCountdownAlpha;
@@ -59,6 +86,7 @@ struct Preferences {
     uint8_t gapStep=DefaultGapStep;
     uint8_t layers=DefaultLayers;
     shortcut::Set bindings{};
+    uint16_t stopSeconds=0;
 };
 constexpr uint64_t updateRequest(uint32_t raw,unsigned countAlpha) {
     // High word zero means keep the saved countdown value (e.g. shortcut edits).
@@ -77,6 +105,11 @@ constexpr uint64_t layerRequest(uint32_t raw,VideoLayer layer,bool enabled) {
 }
 inline bool applyUpdate(Preferences& prefs,uint64_t request) {
     const unsigned alpha=(request>>32)&255, format=(request>>40)&255, capture=(request>>48)&255, gap=request>>56;
+    if(gap==0xee) {
+        if(request!=timer::request(uint32_t(request)) || !timer::valid(uint32_t(request))) return false;
+        prefs.stopSeconds=uint16_t(request);
+        return true;
+    }
     if(gap==shortcut::Option) {
         auto bindings=shortcut::Set::unpack(request);
         if(!bindings.valid() || shortcut::request(bindings)!=request) return false;
@@ -104,7 +137,9 @@ constexpr uint32_t withCapsule(uint32_t raw,unsigned choice) {
 constexpr unsigned capsuleStep(uint32_t raw) { return (capsuleChoice(raw)+1)%7; }
 constexpr uint32_t withCapsuleStep(uint32_t raw,unsigned step) { return withCapsule(raw,step?step-1:6); }
 struct Info {
-    uint64_t bytes, total, seconds, freeBytes;
+    uint32_t bytes;
+    uint16_t stopSeconds,reserved;
+    uint64_t total, seconds, freeBytes;
     uint32_t config, active, height, fps10;
     char status[48];
     uint8_t recordingId[16];

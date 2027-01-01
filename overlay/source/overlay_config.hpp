@@ -40,6 +40,13 @@ inline bool saveRecording(uint64_t request) {
     if(!load<OverlayFile>(cfg) || !applyUpdate(cfg.recording,request)) return false;
     return save<OverlayFile>(cfg);
 }
+inline bool saveTimerPicks(const timer::QuickPicks& picks) {
+    Config config{};
+    if(!load<OverlayFile>(config)) return false;
+    if(config.timerPicks==picks) return true;
+    config.timerPicks=picks;
+    return save<OverlayFile>(config);
+}
 inline bool saveHistory(bool names,bool rightTime) {
     Config config{};
     if(!load<OverlayFile>(config)) return false;

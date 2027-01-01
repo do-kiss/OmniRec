@@ -13,6 +13,7 @@ public:
     void reset() { closeFile(); target=nullptr; part=0; scanned=totalMs=0; }
     void step(hist::Recording& rec) {
         if(!rec.length.empty()) return;
+        if(rec.interrupted()) { rec.length=tr("Interrupted"); reset(); return; }
         if(target!=&rec) { reset(); target=&rec; }
         auto complete=[&](uint64_t ms) {
             totalMs+=ms;
@@ -53,51 +54,55 @@ static const std::string& lengthText(const hist::Recording& rec) {
     static const std::string pending=tr("Reading…");
     return rec.length.empty()?pending:rec.length;
 }
-class RecordDetails : public tsl::Gui {
+class RecordDetails : public tsl::Gui, private MediaScan {
     hist::Recording& entry;
-    u64 errorSince=0;
-    DurationScan scan;
-    struct Input {
-        FsFile handle{};
-        bool opened=false;
-        void close() { if(opened) fsFileClose(&handle); opened=false; }
-        ~Input() { close(); }
-        bool read(uint64_t at,uint8_t *buf,size_t n) {
-            u64 got=0;
-            return R_SUCCEEDED(fsFileRead(&handle,at,buf,n,FsReadOption_None,&got)) && got==n;
+    bool& refresh;
+    std::unique_ptr<RecoverySD> repair;
+    Item* recover=nullptr;
+    u64 checkAt=0;
+    unsigned progress=0;
+    bool idle() {
+        std::string group;
+        bool busy=false;
+        return readWriter(group,busy) && !busy && group.empty();
+    }
+    void abortRepair(const char *message) {
+        repair.reset();
+        recover->setValue(message);
+        recover->setValueColor(errorInk());
+        recover->shakeHighlight(tsl::FocusDirection::Right,true);
+    }
+    void startRepair() {
+        if(repair || refresh) return;
+        if(!idle()) return abortRepair(tr("Wait for recording and saving to finish"));
+        repair.reset(new(std::nothrow) RecoverySD);
+        if(!repair || !repair->begin(entry.parts.back())) return abortRepair(tr("Recovery failed"));
+        checkAt=uiTime()+500;
+        progress=0;
+        recover->clearValueColor();
+        recover->setValue("0%");
+    }
+    void recoverStep() {
+        using Status=omnirec::recovery::Result;
+        if(uiTime()>=checkAt) {
+            if(!idle()) return abortRepair(tr("Wait for recording and saving to finish"));
+            checkAt=uiTime()+500;
         }
-    } file;
-    std::unique_ptr<omnirec::media::Reader> reader;
-    omnirec::media::Summary summary{};
-    bool failed=false;
-    bool complete() const { return summary.parts==entry.parts.size(); }
-    void inspectPart() {
-        if(failed || complete()) return;
-        const auto& part=entry.parts[summary.parts];
-        if(!reader) reader=std::make_unique<omnirec::media::Reader>();
-        if(!file.opened) {
-            auto fs=fsdevGetDeviceFileSystem("sdmc");
-            if(!fs || R_FAILED(fsFsOpenFile(fs,recordPath(part.name).c_str(),FsOpenMode_Read,&file.handle))) {
-                failed=true;
-                reader.reset();
-                return;
-            }
-            file.opened=true;
-            reader->reset();
-        }
-        // Limit legacy reads to a small slice of each UI frame, even on slow cards.
-        const auto until=armGetSystemTick()+armNsToTicks(2000000);
-        for(unsigned i=0;i<32;++i) {
-            if(!reader->step(file,part)) failed=true;
-            if(failed || reader->done()) {
-                if(!failed) summary.add(reader->info,reader->isMp4);
-                file.close();
-                if(failed || complete()) reader.reset();
-                break;
-            }
-            if(armGetSystemTick()>=until) break;
+        const auto result=repair->tick();
+        if(result==Status::Saved) {
+            repair.reset();
+            refresh=true;
+            recover->setValue(tr("Copy saved"));
+            recover->isLocked=true;
+        } else if(result!=Status::Working) {
+            abortRepair(result==Status::LowSpace?tr("Low space"):tr("Recovery failed"));
+        } else if(progress!=repair->job.percent()) {
+            progress=repair->job.percent();
+            recover->setValue(std::to_string(progress)+"%");
         }
     }
+    u64 errorSince=0;
+    DurationScan scan;
     static std::string decimal(double n,const char* unit) {
         char value[48];
         snprintf(value,sizeof value,"%.2f %s",n,unit);
@@ -105,13 +110,13 @@ class RecordDetails : public tsl::Gui {
     }
     void draw(Renderer *r,int x,int y,int w) {
         using namespace tsl::style::color;
-        const bool audio=complete() && summary.audioParts;
+        const bool audio=complete(entry) && summary.audioParts;
         const int spacing=audio?25:31;
         int baseline=y+27;
         auto line=[&](const char *label,const std::string& value,bool highlight=false) {
             const auto pair=layout::row(r,label,value,w-32,18,highlight?20:18);
             paintLine(r,pair.left,x+16,baseline,Renderer::a(ColorDescription));
-            const bool error=value==tr("Unreadable");
+            const bool error=value==tr("Unreadable") || value==tr("Interrupted");
             if(error && !errorSince) errorSince=uiTime();
             paintLine(r,pair.right,x+w-16-pair.right.width+(error?shake(uiTime()-errorSince):0),baseline,
                       Renderer::a(error?errorInk():highlight?ColorHighlight:ColorText));
@@ -130,7 +135,8 @@ class RecordDetails : public tsl::Gui {
         line(tr("Start time"),display(entry.started));
         line(tr("End time"),display(entry.ended));
         if(entry.parts.size()>1) line(tr("Parts"),std::to_string(entry.parts.size()));
-        if(!complete()) {
+        if(entry.interrupted()) return;
+        if(!complete(entry)) {
             if(failed) section(tr("Video"),tr("Unreadable"));
             else {
                 const unsigned progress=(summary.parts*100ULL+(reader?reader->progress():0))/entry.parts.size();
@@ -158,17 +164,40 @@ class RecordDetails : public tsl::Gui {
         }
     }
 public:
-    explicit RecordDetails(hist::Recording& rec):entry(rec) {}
+    RecordDetails(hist::Recording& rec,bool& reload):entry(rec),refresh(reload) {}
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Video details"),entry.duplicate?tr("Duplicate part · Listed separately"):"");
         auto list=new List();
         const bool multi=entry.parts.size()>1;
-        list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),multi?392:365);
+        if(entry.interrupted()) {
+            recover=new AutoRow<SettingItem>(tr("Recover a copy"));
+            recover->setClickListener([this](u64 buttons) {
+                if(!(buttons&HidNpadButton_A)) return false;
+                startRepair();
+                return true;
+            });
+            list->addItem(recover);
+        }
+        list->addItem(new tsl::elm::CustomDrawer([this](Renderer *r,s32 x,s32 y,s32 w,s32){draw(r,x,y,w);}),
+                      recover?(multi?168:137):(multi?392:365));
         list->addItem(new Heading(multi?tr("Segment files"):tr("Filename")));
         for(const auto& f:entry.parts)
             list->addItem(new AutoRow<tsl::elm::MiniListItem,true>(f.name,multi?sizeText(f.bytes):""));
         frame->setContent(list);
         return frame;
     }
-    void update() override { scan.step(entry); inspectPart(); }
+    bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
+        if(!repair) return false;
+        if((down&HidNpadButton_B) || ult::simulatedBack.exchange(false)) {
+            repair.reset();
+            recover->setValue("");
+            return true;
+        }
+        return false;
+    }
+    void update() override {
+        scan.step(entry);
+        if(repair) recoverStep();
+        else if(!recover) inspectPart(entry);
+    }
 };

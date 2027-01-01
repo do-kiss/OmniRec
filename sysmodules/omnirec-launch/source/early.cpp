@@ -107,13 +107,13 @@ namespace init {
     void Startup() { InitializeAllocator(heap,sizeof(heap)); }
 }
 extern "C" bool LauncherLogging(FsFileSystem *sd) {
-    char ini[1024];
+    char ini[omnirec::ini::ConfigBytes];
     omnirec::ini::Config config{};
     const int n=readBootFile(sd,omnirec::ini::file,ini,sizeof ini);
     return n>0 && omnirec::ini::decode({ini,size_t(n)},config) && config.logging;
 }
 extern "C" void PrepareBootMapping(FsFileSystem *sd) {
-    char ini[1024];
+    char ini[omnirec::ini::ConfigBytes];
     omnirec::ini::Config config{};
     const int n=readBootFile(sd,omnirec::ini::file,ini,sizeof ini);
     MappingOwnership candidate{};
