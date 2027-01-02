@@ -5,20 +5,30 @@
 
 <p align="center"><a href="assets/readme/omnirec-record-save.gif"><img src="assets/readme/omnirec-record-save.gif" width="720" alt="红圈标出截图键。长按开始录制，再次长按停止并保存。"></a></p>
 
-在任何界面**长按截图键 1.5 秒**，倒计时结束后开始录制。再次长按即可停止并保存。屏幕角落的计时胶囊默认不会录入视频。
+在任意界面**长按截图键 1.5 秒**开始录制，**双击**暂停或继续，再次长按即可停止并保存。屏幕角落的计时胶囊默认不会录入视频。
 
 ## 安装与首次录制
 
-1. 确认主机已安装 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 [Releases](https://github.com/do-kiss/OmniRec/releases) 查看系统兼容性并下载适配的安装包，将其中的 `atmosphere`、`switch` 和 `config` 合并到 SD 卡根目录。
-2. 启动主机，在 Ultrahand 中打开 **OmniRec**。如果「后台模块」显示关闭，选中后按 **A** 启动。按 **Y** 可单独切换开机自启，安装包默认开启。
-3. 长按截图键，或在 OmniRec 首页选中「开始录制」并**长按 A 键 0.8 秒**。默认倒计时 3 秒，计时胶囊出现后就开始录制了。
-4. 再次长按截图键，或在首页选中「停止并保存」并长按 A 键。出现「已保存」后，在首页按 **→** 查看录像。视频保存在 `sdmc:/OmniRec/`。
+1. 确认主机已安装 [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) 和 [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay)。从 [Releases](https://github.com/do-kiss/OmniRec/releases) 下载适配的安装包，将其中的 `atmosphere`、`switch` 和 `config` 文件夹合并到 SD 卡根目录。
+2. 启动主机，在 Ultrahand 中打开 **OmniRec**。如果「后台模块」显示关闭，选中后按 **A** 启动。在同一行按 **Y** 可切换开机自启，新安装时默认开启。
+3. 选中「开始录制」并**长按 A 键 0.8 秒**。默认倒计时 3 秒后开始录制。录制期间，在首页**长按 X 键 0.5 秒**即可暂停或继续。
+4. 选中「停止并保存」并长按 **A**。保存后按 **X** 查看上次录制的信息，或按 **→** 浏览所有录像。视频保存在 `sdmc:/OmniRec/`。
 
-| 待机时查看录制规格和快捷键 | 录制中查看实际帧率和预计可录时长 |
-| :---: | :---: |
-| [![待机时查看录制规格和快捷键](assets/readme/ready.jpg)](assets/readme/ready.jpg) | [![录制中查看实际帧率和预计可录时长](assets/readme/recording.jpg)](assets/readme/recording.jpg) |
+<table>
+  <tr><th width="50%">录制首页</th><th width="50%">定时停止</th></tr>
+  <tr>
+    <td><a href="assets/readme/ready.jpg"><img src="assets/readme/ready.jpg" alt="待机时显示录制规格、截图键快捷方式和关闭的定时停止选项"></a></td>
+    <td><a href="assets/readme/stop-timer.jpg"><img src="assets/readme/stop-timer.jpg" alt="选中 5 分钟定时，下方有五个预设和三个自定义时长"></a></td>
+  </tr>
+</table>
 
-录制时，「可用空间」后的时间按当前平均码率估算，会随画面变化。
+### 定时停止
+
+录制前打开「定时停止」。按 **X** 在五个预设和三个自定义时长之间切换，也可以直接点选。按 **← / →** 选择时、分、秒，按 **↑ / ↓** 调整数值。选中自定义项后，修改的时长会自动保存。
+
+定时时长可设为 **1 秒至 4 小时**。按 **A** 应用，按 **Y** 关闭定时。定时只计算实际录制时长，暂停期间不会倒数。
+
+录制时，「定时剩余」显示距离自动停止并保存还有多久。「可用空间」后的时间则按当前平均码率估算 SD 卡还能录多久。
 
 ### 取消倒计时
 
@@ -26,15 +36,46 @@
 
 <p align="center"><a href="assets/readme/omnirec-countdown-cancel.gif"><img src="assets/readme/omnirec-countdown-cancel.gif" width="720" alt="倒计时期间再次长按红圈标出的截图键，画面中央显示已取消。"></a></p>
 
+## 截图键与快捷键
+
+| 默认操作 | 效果 |
+| --- | --- |
+| 单击截图键 | 保存系统截图 |
+| 双击截图键 | 暂停或继续录制 |
+| 三击截图键 | 保存系统回放，需要游戏支持 |
+| 长按截图键 1.5 秒 | 开始录制，或停止并保存 |
+| 倒计时中再次长按截图键 | 取消录制 |
+
+打开「录制设置 → 快捷键」，可以分别设置「开始 / 停止」「暂停 / 继续」和「保存回放」。
+
+<table>
+  <tr><th width="50%">快捷键分配</th><th width="50%">开始 / 停止</th></tr>
+  <tr>
+    <td><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" alt="三项截图键快捷方式，连击间隔为 180 毫秒"></a></td>
+    <td><a href="assets/readme/shortcut-trigger.jpg"><img src="assets/readme/shortcut-trigger.jpg" alt="长按截图键 1.5 秒触发，也可改用组合键"></a></td>
+  </tr>
+</table>
+
+- **触发方式**　按 **A** 在「关闭」「按下」「长按」之间切换。「按下」可选组合键、双击截图键或三击截图键。「长按」可选截图键或组合键，时长可设为 0.5–3 秒。
+- **连击间隔**　默认 **180 毫秒**，可在 100–400 毫秒之间调整。间隔越长，单击截图的等待时间也越长。
+
+> **卸载前请先恢复截图键。** 使用截图键作为快捷键时，OmniRec 会临时将系统按键映射设为「无效」，再直接读取按键。若系统提示按键分配改变，继续使用时请保留当前映射。卸载前请连接手柄，关闭「后台模块」，确认截图键已恢复后再移除插件。
+
 ## 浏览与管理录像
 
 在首页按 **→** 打开「录制记录」，按 **←** 返回。录制期间也能管理之前的录像，当前录像保存后才会出现在列表里。
 
-| 按日期浏览录像 | 查看实际视频和音频参数 |
-| :---: | :---: |
-| [![按日期浏览录像](assets/readme/recordings.jpg)](assets/readme/recordings.jpg) | [![查看实际视频和音频参数](assets/readme/video-details.jpg)](assets/readme/video-details.jpg) |
+<table>
+  <tr><th width="50%">按日期浏览录像</th><th width="50%">查看实际视频和音频参数</th></tr>
+  <tr>
+    <td><a href="assets/readme/recordings.jpg"><img src="assets/readme/recordings.jpg" alt="按日期浏览录像"></a></td>
+    <td><a href="assets/readme/video-details.jpg"><img src="assets/readme/video-details.jpg" alt="查看实际视频和音频参数"></a></td>
+  </tr>
+</table>
 
 录像按开始日期分组。同一次录制的所有分段显示为一条记录，在原目录中改名也不会拆散分组。按 **A** 可查看起止时间、文件大小、分辨率、帧数、平均帧率、码率和音频参数。旧录像可能需要一些时间读取，分段录像会列出各段文件名和大小。
+
+如果某条记录显示「录制中断」，请等待录制和保存结束，再进入详情选择「恢复副本」。OmniRec 会尝试将可读取的内容另存为副本，保留原文件。
 
 | 按键 | 操作 |
 | --- | --- |
@@ -52,24 +93,21 @@
 
 </details>
 
-## 截图键与快捷键
+## 画面、声音与录制内容
 
-| 默认操作 | 效果 |
-| --- | --- |
-| 单击截图键 | 保存系统截图 |
-| 双击截图键 | 保存系统回放，需要游戏支持 |
-| 长按截图键 1.5 秒 | 开始录制，或停止并保存 |
-| 倒计时中再次长按截图键 | 取消录制 |
+在「录制设置」中选择画质、音频和要录入视频的内容。录制期间可以浏览设置，停止录制后即可修改。
 
-在「录制设置 → 快捷键」中可改用组合键，或将长按时长调到最左端关闭快捷键。选用截图键时，保存回放可设为双击、三击或禁用。连击间隔默认 **180 ms**，可在 100–400 ms 之间调整。间隔越长，单击截图的等待时间也越长。
+<table>
+  <tr><th width="50%">画面与声音</th><th width="50%">录制内容可见性</th></tr>
+  <tr>
+    <td><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" alt="高画质，分辨率上限 1080p，帧率上限 60 FPS，已开启音频"></a></td>
+    <td><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" alt="六项可见性开关中只关闭了录制胶囊"></a></td>
+  </tr>
+</table>
 
-<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="快捷键设置，长按触发时长为 1.5 秒，双击间隔为 180 毫秒"></a></p>
-
-> **卸载前请先恢复截图键。** 使用截图键作为快捷键时，后台会临时把系统按键映射设为“无效”，再由 OmniRec 识别按键。若系统提示按键分配改变，继续使用时请保留当前映射。卸载前请连接手柄，改用组合键或关闭后台模块，确认截图键已恢复后再移除插件。
-
-## 决定哪些内容入镜
-
-在「录制设置 → 录制内容可见性」中，六个开关只影响成片。比如做插件教程时，可以让观众看到 OmniRec 的操作过程，同时把计时胶囊留在自己的屏幕上。
+- **画面**　使用硬件 H.264 编码，提供三档画质。分辨率上限可选 720p 或 1080p，帧率上限可选 30 或 60 FPS。实际规格取决于画面来源和可用资源。
+- **录制音频**　开启后录入 48 kHz、16 位双声道无损 PCM 音频。
+- **录制内容可见性**　六个开关只影响成片。例如录制插件教程时，可以让观众看到 OmniRec 的操作过程，同时把计时胶囊留在自己的屏幕上。
 
 | 屏幕上的内容 | 默认是否录入 |
 | --- | --- |
@@ -78,43 +116,56 @@
 | 录制胶囊 | 关闭 |
 | 音量条、快捷设置、电源菜单 | 开启，三项可分别设置 |
 
-<p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="六项可见性开关，默认开启五项"></a></p>
+## 视频格式与文件命名
+
+<table>
+  <tr><th width="50%">录制与保存</th><th width="50%">文件名预览</th></tr>
+  <tr>
+    <td><a href="assets/readme/saving.jpg"><img src="assets/readme/saving.jpg" alt="录制设置中视频格式为 MKV，运行日志已关闭"></a></td>
+    <td><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" alt="按开始时间命名，选择标准格式并开启 OmniRec 前缀"></a></td>
+  </tr>
+</table>
+
+- **视频格式**　支持 MKV（默认）和 MP4。保存 MKV 时会写入时长和关键帧索引，便于播放器显示进度和拖动定位。
+- **文件命名**　可按开始时间、结束时间、视频时长或起止时间命名。标准、简洁、完整三种格式均可预览，OmniRec 前缀可关闭。例如 `OmniRec-Start-20261227-012752.mkv`。
+- **自动分段**　切回 HOME 时，OmniRec 会等待新画面的关键帧。编码参数兼容时继续写入同一文件，参数变化或单个文件达到约 3 GiB 时会分段。只有实际分段后才添加序号。
 
 ## 视觉与体感
 
-打开「录制设置 → 视觉与体感」，可以调整屏幕提示、手柄震动和 HOME 键灯光。
+打开「录制设置 → 视觉与体感」，可以调整倒计时、录制胶囊、手柄震动和 HOME 键灯光。
 
-<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="录制设置中选中「视频格式」下方的「视觉与体感」"></a></p>
+<table>
+  <tr><th width="50%">屏幕提示</th><th width="50%">手柄反馈</th></tr>
+  <tr>
+    <td><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" alt="倒计时 3 秒，透明度 20%，胶囊位于右上角，透明度 35%"></a></td>
+    <td><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" alt="自定义九个场景的震动与灯效，包括暂停录制、暂停中和继续录制"></a></td>
+  </tr>
+</table>
 
 在「屏幕提示」中，倒计时可设为 1–5 秒或关闭。录制胶囊可放在顶部或底部的左、中、右六个位置，也可关闭。倒计时和胶囊的透明度可分别调整。倒计时期间收起菜单，屏幕上的悬浮提示会接着倒数。
 
 ### 手柄反馈
 
-选中「手柄反馈」后按 **A**，依次切换「默认」「自定义」「关闭」。默认模式下，倒计时每秒提示一次，录制时 HOME 键亮起呼吸灯，暂停时缓慢闪烁。进入各场景按 **Y** 可以预览默认效果。切换到「自定义」后即可分别调整各场景的震动和灯效。切换模式会保留自定义参数。
+选中「手柄反馈」后按 **A**，可以依次切换三种模式。
 
-<p align="center"><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" width="720" alt="六种手柄反馈场景的配置示例，录制中使用呼吸灯效"></a></p>
+| 模式 | 效果 |
+| --- | --- |
+| **默认** | 倒计时每秒提示一次，录制时 HOME 键亮起呼吸灯，暂停时缓慢闪烁。 |
+| **自定义** | 分别调整九个场景的震动与灯效。切换到其他模式时保留自定义参数。 |
+| **关闭** | 关闭手柄震动与 HOME 键灯效，屏幕提示保持原有设置。 |
 
-### 试试倒计时反馈
+<details>
+<summary><b>试试倒计时反馈</b></summary>
 
-1. 开启倒计时，将「手柄反馈」切换到「自定义」，进入「录制倒计时」。选中「触发方式」，按 **A** 在「仅开始时」和「每秒」之间切换。
-2. 震动和灯效可以单独使用，也可以组合。下图示例使用 60% 强度的「短震」搭配「心跳」灯效。
-3. 在这个页面的任意位置按 **Y**，即可同时预览倒计时圆环、震动和灯效，不会开始录制。再次按 **Y** 可从头预览。
+1. 开启倒计时，将「手柄反馈」切换到「自定义」，进入「录制倒计时」。
+2. 在「触发方式」中选择「仅开始时」或「每秒」。下图设为「仅开始时」，搭配 **50%** 强度的「短震」和 HOME 键「单闪」。
+3. 按 **Y** 同时预览倒计时圆环、震动和灯效，再按一次即可从头预览。「默认」模式也支持预览。
 
-<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="倒计时设置为每秒触发，短震强度为 60%，灯效为心跳，底栏显示 Y 预览"></a></p>
+<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="仅在倒计时开始时触发，短震强度为 50%，HOME 键单闪"></a></p>
 
 选择「每秒」后，3 秒倒计时会在 **3、2、1** 各提示一次。收到第一帧画面时，再触发单独设置的「录制开始」反馈。
 
-## 画质、格式与文件名
-
-<p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="高画质、1080p、60 FPS 上限及音频开关"></a></p>
-
-- **画面**　使用硬件 H.264 编码，提供三档画质。分辨率上限可选 720p 或 1080p，帧率上限可选 30 或 60 FPS。实际规格取决于画面来源和可用资源。
-- **声音与格式**　支持 MKV（默认）和 MP4，可选录制 48 kHz、16 位双声道无损 PCM 音频。MKV 保存时写入时长和关键帧索引，便于播放器显示进度和拖动定位。
-
-<p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="文件名预览、命名依据、格式与前缀开关"></a></p>
-
-- **文件名**　可按开始时间、结束时间、视频时长或起止时间命名。标准、简洁、完整三种格式均可预览，OmniRec 前缀可关闭。例如 `OmniRec-Start-20261227-012752.mkv`。
-- **自动分段**　切回 HOME 时，录制会等待新画面的关键帧。编码参数兼容时继续写入同一文件，参数变化或单个文件达到约 3 GiB 时会分段。只有实际分段后才添加序号。
+</details>
 
 ## 文件位置与排查
 

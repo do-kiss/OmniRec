@@ -5,36 +5,77 @@
 
 <p align="center"><a href="assets/readme/omnirec-record-save.gif"><img src="assets/readme/omnirec-record-save.gif" width="720" alt="The red circle marks the Capture button. Hold it to record, then hold it again to stop and save."></a></p>
 
-From anywhere on your Switch, **hold Capture for 1.5 seconds** to start the countdown. Hold it again to stop and save. The on-screen timer stays out of your video by default.
+**Hold Capture for 1.5 seconds** to start recording anywhere on your Switch. **Double-tap** to pause or resume. Hold Capture again to stop and save. The recording badge stays out of your video by default.
 
 ## Set up OmniRec and record your first clip
 
-1. Set up [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). Check compatibility on the [Releases page](https://github.com/do-kiss/OmniRec/releases), download the matching package and merge its `atmosphere`, `switch` and `config` folders into the root of your SD card.
-2. Start the console and open **OmniRec** in Ultrahand. If **Sys-module** is off, select it and press **A**. Press **Y** to toggle auto-start independently. New installations have auto-start enabled.
-3. Hold Capture, or select **Record** in OmniRec and **hold A for 0.8 seconds**. By default, the timer appears after a three-second countdown.
-4. Hold Capture again, or select **Stop & save** and hold **A**. When **Saved** appears, press **→** on the main screen to see your recordings. Videos are saved in `sdmc:/OmniRec/`.
+1. Set up [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) and [Ultrahand Overlay](https://github.com/ppkantorski/Ultrahand-Overlay). Download the matching package from [Releases](https://github.com/do-kiss/OmniRec/releases) and merge its `atmosphere`, `switch` and `config` folders into the root of your SD card.
+2. Start the console and open **OmniRec** in Ultrahand. If **Sys-module** is off, select it and press **A**. Press **Y** on the same row to toggle auto-start. New installations have auto-start enabled.
+3. Select **Record** and **hold A for 0.8 seconds**. Recording starts after a three-second countdown by default. On the main screen, **hold X for 0.5 seconds** to pause or resume.
+4. Select **Stop & save** and hold **A**. Once saved, press **X** to see the last recording’s details or **→** to browse all recordings in `sdmc:/OmniRec/`.
 
-| Ready · Recording limits and shortcut | Recording · Live FPS and estimated time left |
-| :---: | :---: |
-| [![Ready · Recording limits and shortcut](assets/readme/ready.jpg)](assets/readme/ready.jpg) | [![Recording · Live FPS and estimated time left](assets/readme/recording.jpg)](assets/readme/recording.jpg) |
+<table>
+  <tr><th width="50%">Main screen</th><th width="50%">Stop timer</th></tr>
+  <tr>
+    <td><a href="assets/readme/ready.jpg"><img src="assets/readme/ready.jpg" alt="Ready to record with the Capture shortcut and stop timer off"></a></td>
+    <td><a href="assets/readme/stop-timer.jpg"><img src="assets/readme/stop-timer.jpg" alt="Five-minute timer with five presets and three custom slots"></a></td>
+  </tr>
+</table>
 
-While recording, the time next to **Free space** estimates how much longer you can record at the current average bitrate.
+### Stop automatically
+
+Before recording, open **Stop timer**. Press **X** to cycle through five presets and three custom slots, or tap a duration. Use **← / →** to choose hours, minutes or seconds and **↑ / ↓** to adjust the value. Custom slots remember your edits.
+
+Press **A** to apply a duration from **1 second to 4 hours**, or **Y** to turn the timer off. The timer counts only the time you record and pauses when you pause recording.
+
+While recording, **Stops in** shows how long until OmniRec stops and saves. The time beside **Free space** estimates how much more video fits on the SD card at the current average bitrate.
 
 ### Cancel the countdown
 
-During the countdown, release Capture and **hold it again**. The countdown pauses after 0.5 seconds. Keep holding until you reach the configured hold time to cancel, or release early to resume.
+Release Capture and **hold it again** during the countdown. After 0.5 seconds the countdown pauses. Keep holding until you reach the configured hold time to cancel, or release early to resume.
 
 <p align="center"><a href="assets/readme/omnirec-countdown-cancel.gif"><img src="assets/readme/omnirec-countdown-cancel.gif" width="720" alt="Holding the highlighted Capture button again during the countdown brings up the Cancelled message."></a></p>
+
+## Capture button and shortcuts
+
+| Default input | Action |
+| --- | --- |
+| Tap Capture | Take a system screenshot |
+| Double-tap Capture | Pause or resume recording |
+| Triple-tap Capture | Save a system replay in supported games |
+| Hold Capture for 1.5 seconds | Start recording or stop and save |
+| Hold Capture again during the countdown | Cancel recording |
+
+Open **Settings → Shortcuts** to configure **Start / Stop**, **Pause / Resume** and **Save replay** independently.
+
+<table>
+  <tr><th width="50%">Button assignments</th><th width="50%">Start / Stop</th></tr>
+  <tr>
+    <td><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" alt="Three Capture shortcuts with a 180 ms tap interval"></a></td>
+    <td><a href="assets/readme/shortcut-trigger.jpg"><img src="assets/readme/shortcut-trigger.jpg" alt="Hold Capture for 1.5 seconds or choose a button combination"></a></td>
+  </tr>
+</table>
+
+- **Trigger mode** cycles through **Off**, **Press** and **Hold**. With **Press**, choose a button combination, double-tap Capture or triple-tap Capture. With **Hold**, choose Capture or a combination and set the hold time from 0.5 to 3 seconds.
+- **Tap interval** defaults to **180 ms** and ranges from 100 to 400 ms. A longer interval gives you more time between taps but delays single-tap screenshots.
+
+> **Restore Capture before uninstalling.** OmniRec temporarily disables the system mapping when a shortcut uses Capture. If the console reports a mapping change, keep the mapping to continue using OmniRec. Before uninstalling, connect your controllers, turn off **Sys-module** and check that Capture works normally.
 
 ## Browse and manage recordings
 
 Press **→** on the main screen to open **Recordings** and **←** to return. You can manage earlier recordings while recording a new one. The current session appears after it’s saved.
 
-| Browse recordings by date | Inspect video and audio details |
-| :---: | :---: |
-| [![Browse recordings by date](assets/readme/recordings.jpg)](assets/readme/recordings.jpg) | [![Inspect video and audio details](assets/readme/video-details.jpg)](assets/readme/video-details.jpg) |
+<table>
+  <tr><th width="50%">Browse recordings by date</th><th width="50%">Inspect video and audio details</th></tr>
+  <tr>
+    <td><a href="assets/readme/recordings.jpg"><img src="assets/readme/recordings.jpg" alt="Browse recordings by date"></a></td>
+    <td><a href="assets/readme/video-details.jpg"><img src="assets/readme/video-details.jpg" alt="Inspect video and audio details"></a></td>
+  </tr>
+</table>
 
 Recordings are grouped by start date. Parts of a split recording stay together even if you rename them in the same folder. Press **A** to check timestamps, file size, resolution, frame count, average FPS, bitrates and audio details. Older recordings may take longer to read. For split recordings, you can also see each filename and its size.
+
+For an **Interrupted** recording, wait until recording and saving have finished. Open its details and choose **Recover a copy**. OmniRec tries to save the readable footage in a new file and keeps the original.
 
 | Input | Action |
 | --- | --- |
@@ -52,24 +93,21 @@ Recordings are grouped by start date. Parts of a split recording stay together e
 
 </details>
 
-## Capture button and shortcuts
+## Picture, sound and visibility
 
-| Default input | Action |
-| --- | --- |
-| Tap Capture | Take a system screenshot |
-| Double-tap Capture | Save a system replay in supported games |
-| Hold Capture for 1.5 seconds | Start recording or stop and save |
-| Hold Capture again during the countdown | Cancel recording |
+Open **Settings** to choose how OmniRec records video and audio. You can browse settings during a recording. Stop recording before changing them.
 
-Under **Settings → Shortcut**, select a button combination or move the hold-time slider all the way left to disable the shortcut. When using Capture, you can choose a double tap, a triple tap or no replay action. The tap interval defaults to **180 ms** and ranges from 100 to 400 ms. A longer interval delays single-tap screenshots.
+<table>
+  <tr><th width="50%">Video and audio</th><th width="50%">Visibility</th></tr>
+  <tr>
+    <td><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" alt="High quality, 1080p and 60 FPS limits, and audio enabled"></a></td>
+    <td><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" alt="Five of six layers enabled, with the recording badge hidden from the video"></a></td>
+  </tr>
+</table>
 
-<p align="center"><a href="assets/readme/shortcut.jpg"><img src="assets/readme/shortcut.jpg" width="720" alt="Shortcut settings with a 1.5-second hold and a 180 ms double-tap interval"></a></p>
-
-> **Restore the Capture button before uninstalling.** While the module is running with Capture as its shortcut, OmniRec temporarily disables the system mapping and reads the button directly. If the console reports a mapping change, keep the mapping to continue using OmniRec. Before uninstalling, connect your controllers, switch to a button combination or turn off the module, then check that Capture works normally.
-
-## Choose what appears in your video
-
-Open **Settings → Visibility**. Each switch controls the saved video independently of what you see on screen. For example, when recording a tutorial, you can show viewers the OmniRec menu while keeping the timer to yourself.
+- **Video** uses hardware H.264 encoding with three quality levels. Choose a maximum resolution of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
+- **Record audio** adds lossless 48 kHz, 16-bit stereo PCM audio.
+- **Visibility** controls what appears in the saved video. You can show the OmniRec menu in a tutorial while keeping the timer visible only on your screen.
 
 | On-screen element | Recorded by default |
 | --- | --- |
@@ -78,43 +116,56 @@ Open **Settings → Visibility**. Each switch controls the saved video independe
 | Recording badge | No |
 | Volume bar, Quick settings and Power menu | Yes, with a separate switch for each |
 
-<p align="center"><a href="assets/readme/visibility.jpg"><img src="assets/readme/visibility.jpg" width="720" alt="Five of the six visibility switches are on"></a></p>
+## File format and naming
+
+<table>
+  <tr><th width="50%">Recording and saving</th><th width="50%">Filename preview</th></tr>
+  <tr>
+    <td><a href="assets/readme/saving.jpg"><img src="assets/readme/saving.jpg" alt="Recording settings with MKV selected and logging off"></a></td>
+    <td><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" alt="Start time, Standard format and the OmniRec prefix selected"></a></td>
+  </tr>
+</table>
+
+- **Video format** lets you choose MKV (default) or MP4. When saving an MKV, OmniRec writes the duration and a keyframe index so players can show progress and seek through the video.
+- **Naming** lets you use the start time, end time, duration or both timestamps. Preview the Standard, Compact and Full formats and toggle the OmniRec prefix. A typical filename is `OmniRec-Start-20261227-012752.mkv`.
+- **Automatic splitting** keeps a session together across files. When you switch to HOME, OmniRec waits for a keyframe and continues in the same file if the encoding parameters match. A change in parameters or a file reaching about 3 GiB can start another part. Only split recordings get part numbers.
 
 ## Visuals & haptics
 
-Open **Settings → Visuals & haptics** to customize on-screen cues, controller rumble and the HOME button light.
+Open **Settings → Visuals & haptics** to adjust the countdown, recording badge, controller rumble and HOME button light.
 
-<p align="center"><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" width="720" alt="Recording settings with Visuals &amp; haptics selected below Video format"></a></p>
+<table>
+  <tr><th width="50%">On-screen cues</th><th width="50%">Controller feedback</th></tr>
+  <tr>
+    <td><a href="assets/readme/indicators.jpg"><img src="assets/readme/indicators.jpg" alt="Three-second countdown with 20% transparency and a top-right badge with 35% transparency"></a></td>
+    <td><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" alt="Custom rumble and HOME light settings for nine scenes, including pause and resume"></a></td>
+  </tr>
+</table>
 
-Under **On-screen cues**, set the countdown to 1–5 seconds or turn it off. Place the recording badge at the left, center or right of either the top or bottom edge, or hide it. The countdown and badge have separate transparency controls. If you close the menu during a countdown, it continues on screen.
+**On-screen cues** let you set a countdown of 1–5 seconds or turn it off. Place the badge at the left, center or right of either the top or bottom edge, or hide it. The countdown and badge have separate transparency controls. If you close the menu during a countdown, it continues on screen.
 
 ### Controller feedback
 
-Press **A** on **Controller feedback** to cycle through **Default**, **Custom** and **Off**. The default profile gives a cue each second of the countdown. The HOME light breathes while recording and blinks slowly while paused. You can preview the default effects with **Y** in a scene. Choose **Custom** to edit individual effects. Switching modes keeps your custom settings.
+Press **A** on **Controller feedback** to cycle through three modes.
 
-<p align="center"><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" width="720" alt="Six feedback settings with example patterns, including a breathing HOME light while recording"></a></p>
+| Mode | Behavior |
+| --- | --- |
+| **Default** | Get a cue each second of the countdown. The HOME light breathes while recording and blinks slowly while paused. |
+| **Custom** | Set rumble and light effects for each of the nine scenes. Your settings are kept when you switch modes. |
+| **Off** | Turn off controller rumble and HOME light effects. On-screen cues stay as configured. |
 
-### Try a countdown pattern
+<details>
+<summary><b>Try a countdown pattern</b></summary>
 
-1. Enable the countdown, set **Controller feedback** to **Custom** and open **Countdown**. Press **A** on **Trigger mode** to switch between **At start only** and **Every second**.
-2. Choose a rumble pattern, a light pattern or both. The example below pairs **Short** rumble at 60% strength with a **Heartbeat** light.
-3. Press **Y** anywhere on this page to preview the countdown ring and controller effects together without starting a recording. Press **Y** again to restart the preview.
+1. Enable the countdown, set **Controller feedback** to **Custom** and open **Countdown**.
+2. Under **Trigger mode**, choose **At start only** or **Every second**. The example below uses **At start only**, a **Short** rumble at **50%** strength and **1 flash** of the HOME light.
+3. Press **Y** to preview the countdown ring and controller effects together. Press **Y** again to restart the preview. You can also preview scenes in **Default** mode.
 
-<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="Countdown set to Every second with Short rumble at 60%, Heartbeat light and Y Preview in the footer"></a></p>
+<p align="center"><a href="assets/readme/countdown-feedback.jpg"><img src="assets/readme/countdown-feedback.jpg" width="720" alt="Countdown feedback set to At start only, with a short rumble at 50% strength and one HOME light flash"></a></p>
 
 With **Every second**, a three-second countdown gives you a cue at **3, 2 and 1**. **On start** plays separately when OmniRec receives the first video frame.
 
-## Picture, sound and filenames
-
-<p align="center"><a href="assets/readme/video.jpg"><img src="assets/readme/video.jpg" width="720" alt="High quality with 1080p and 60 FPS limits and audio enabled"></a></p>
-
-- **Video** uses hardware H.264 encoding with three quality levels. Choose a resolution limit of 720p or 1080p and a frame rate limit of 30 or 60 FPS. Actual output depends on the source and available resources.
-- **Audio and format** — Choose MKV (default) or MP4, with optional lossless 48 kHz, 16-bit stereo PCM audio. OmniRec writes the duration and a keyframe index when it saves an MKV so players can show progress and seek through the video.
-
-<p align="center"><a href="assets/readme/naming.jpg"><img src="assets/readme/naming.jpg" width="720" alt="Filename preview, time options, naming formats and prefix switch"></a></p>
-
-- **Filenames** can use the start time, end time, duration or both timestamps. Preview the Standard, Compact and Full formats and toggle the OmniRec prefix. A typical filename is `OmniRec-Start-20261227-012752.mkv`.
-- **Automatic splitting** keeps a session together across files. When you switch to HOME, OmniRec waits for a keyframe and continues in the same file if the encoding parameters match. A change in parameters or a file reaching about 3 GiB can start another part. Only split recordings get part numbers.
+</details>
 
 ## Files and troubleshooting
 
