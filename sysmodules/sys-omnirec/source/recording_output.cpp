@@ -440,7 +440,9 @@ constinit uint16_t timerSeconds=0; // settings mutex
 constinit std::atomic<u8> recordedLayers{omnirec::DefaultLayers};
 constinit std::atomic<u32> countAlpha{omnirec::DefaultCountdownAlpha};
 constinit std::atomic<u32> settings{omnirec::Default},current{omnirec::Default};
-constinit std::atomic<bool> keyRequest{false};
+// Both command slots keep the triggering controller in bits 8..15 until
+// the recorder accepts that command. Rejected inputs never steal feedback.
+constinit std::atomic<u32> keyRequest{0};
 constinit std::atomic<bool> dotWanted{false},dotLive{false},pending{false};
 constinit std::atomic<u64> firstFrameMs{0},stopUntil{0};
 constinit std::atomic<u32> finalSeconds{0},finishScene{0},finishStyle{0};
@@ -487,6 +489,16 @@ void loadLaunchMask() {
 }
 constinit u64 available=0, elapsed=0;
 struct RecordingFile {
+    static bool setBoot(bool enabled) {
+        fs::DirectoryEntryType type;
+        const auto result=fs::GetEntryType(&type,LAUNCH_FLAG);
+        if(R_SUCCEEDED(result))
+            return type==fs::DirectoryEntryType_File && (enabled || remove(LAUNCH_FLAG));
+        if(!fs::ResultPathNotFound::Includes(result)) return false;
+        if(!enabled) return true;
+        static_cast<void>(fs::CreateDirectory(LAUNCH_DIR));
+        return R_SUCCEEDED(fs::CreateFile(LAUNCH_FLAG,0));
+    }
     static void prepare() {
         static_cast<void>(fs::CreateDirectory("sdmc:/config"));
         static_cast<void>(fs::CreateDirectory(OMNI_CONFIG_DIR));
@@ -525,6 +537,7 @@ void loadSettings() {
     omnirec::ini::Config config{};
     if(!omnirec::ini::load<RecordingFile>(config)) LogLine("config.ini: failed to load or initialize settings");
     ::omnirec::feedback::profile=config.controller;
+    ::omnirec::feedback::refreshRouting();
     logging=config.logging;
     LogSession(logging);
     settings=config.recording.config;
@@ -620,9 +633,10 @@ void stop(const char *why) {
 }
 // Called by the existing poll thread under the recorder lock. Don't wait
 // here for the producer: detaching its borrowed SD staging ring needs it too.
-void pauseControl(unsigned command) {
+void pauseControl(unsigned command,unsigned source) {
     if(!active || !rec.opened) return;
     if(command==omnirec::PauseRecording && !suspended) {
+        ::omnirec::feedback::owner.store(source);
         // The previous resume may have found the producer already running.
         os::ClearEvent(&resumeWake);
         suspended=true;
@@ -630,11 +644,16 @@ void pauseControl(unsigned command) {
         resumeQueued=false;
         if(!rec.suspend() || !rec.checkpoint() || !rec.sink.periodicSync()) { stop("Write failed"); return; }
         frozenMs=rec.mediaMs();
-        ::omnirec::feedback::notify();
+        ::omnirec::feedback::notify(::omnirec::feedback::Pause);
         rec.sink.status("Paused");
         if(logging) LogLine("record: paused at_ms=%" PRIu64 " frames=%" PRIu64,rec.mediaMs(),rec.metrics.frames);
     }
-    if(command==omnirec::ResumeRecording && suspended) resumeQueued=true;
+    if(command==omnirec::ResumeRecording && suspended && !resumeQueued) {
+        ::omnirec::feedback::owner.store(source);
+        // Silence the paused state now. Only the first accepted IDR confirms resume.
+        ::omnirec::feedback::notify();
+        resumeQueued=true;
+    }
     // g_tx_net is cleared after the final NVENC fence, audio detach and
     // stage drain. A quick resume must never accept the old stream's payload.
     if(resumeQueued && !g_tx_net.load()) {
@@ -799,25 +818,30 @@ void poll(void *) {
                 if(!omnirec::setBackground(0)) dotLive=false;
             }
         }
-        const auto command=menuCommand.exchange(0);
+        const auto request=menuCommand.exchange(0);
+        const auto command=request&255;
         const bool start=command==1, end=command==2;
-        const bool toggle=keyRequest.exchange(false);
+        const auto toggle=keyRequest.exchange(0);
         // Reuse the existing control tick and the HUD's pause-adjusted clock.
         // No timer thread, per-frame SD checks or new wakeups.
         if(end || (toggle && active) || limitReached(stopSeconds,now)) {
             std::scoped_lock lk(mutex);
-            if(active) stop(nullptr);
+            if(active) {
+                if(end || toggle) ::omnirec::feedback::owner.store((end?request:toggle)>>8);
+                stop(nullptr);
+            }
             continue;
         }
         if(command==omnirec::PauseRecording || command==omnirec::ResumeRecording || resumeQueued) {
             std::scoped_lock lk(mutex);
-            pauseControl(command);
+            pauseControl(command,request>>8);
         }
         if((start || toggle) && !pending && !active && !g_tx_net.load()) {
             // A shortcut may start the first recording after a language change.
             loadLaunchMask();
             std::scoped_lock lk(mutex);
             if(!background.load()) continue;
+            ::omnirec::feedback::owner.store((start?request:toggle)>>8);
             if(!enough()) { ::omnirec::feedback::notify(::omnirec::feedback::Failed); rec.sink.status("SD error or low space"); continue; }
             auto suppressed=Session::Suppressed;
             session.compare_exchange_strong(suppressed,Session::Cold);
@@ -959,7 +983,7 @@ bool NetSendBuffer(const void *data,size_t len,u64 capturedUs) {
         if(const auto cut=frozenMs.load()) {
             firstFrameMs=nowMs()-cut;
             frozenMs=0;
-            ::omnirec::feedback::resumeRecording();
+            ::omnirec::feedback::notify(::omnirec::feedback::Resume);
             if(logging) LogLine("record: resumed at_ms=%" PRIu64 " part=%u",uint64_t(cut),rec.partIndex);
         }
     }
@@ -1015,7 +1039,7 @@ uint32_t setBackground(uint32_t enable) {
     if(ams::drain::committed) return 2;
     if(enable && background.load()) return 0;
     if(backgroundBusy() || menuCommand.load()) return 1;
-    // Session-only. The overlay owns the independent launcher boot flag.
+    // Session-only. Auto-start is a separate settings request.
     const bool block=enable && shortcut::Set::unpack(shortcutBits.load()).usesCapture();
     // On boot the controllers can enumerate after the launcher starts.
     if(enable) LogSession(logging);
@@ -1029,7 +1053,7 @@ uint32_t setBackground(uint32_t enable) {
         LogBeginDrain();
         logUnloadMemory("requested");
     }
-    keyRequest=false;
+    keyRequest=0;
     ams::drain::request(!enable);
     if(!enable) { cancelledAt=0; feedback::notify(); }
     background=enable!=0;
@@ -1118,13 +1142,20 @@ uint32_t configure(uint64_t request) {
         else feedback::preview(effect,seconds,nowMs(),source);
         return 0;
     }
-    if(active || pending || g_tx_net.load()) return 1;
+    // Serialize all persistent edits with start/stop, including picker
+    // autosaves and display preferences from an already open overlay.
+    if(active || pending || g_tx_net.load() || menuCommand.load() ||
+       (finishScene==5 && nowMs()<stopUntil.load())) return 1;
+    if(ini::viewRequest(request)) return ini::saveView<RecordingFile>(request)?0:3;
+    if(request==ini::BootOn || request==ini::BootOff)
+        return RecordingFile::setBoot(request==ini::BootOn)?0:3;
     if((request>>56)==(feedback::Command>>56)) {
         unsigned scene;
         feedback::Effect effect{};
         if(!feedback::decode(request,scene,effect)) return 2;
         if(!ini::setEffect<RecordingFile>(scene,effect)) return 3;
         feedback::profile.scenes[scene]=effect;
+        feedback::refreshRouting();
         return 0;
     }
     if(request==ini::LogOn || request==ini::LogOff) {
@@ -1184,14 +1215,15 @@ static uint32_t cancelPacket(uint64_t now) {
     const auto frame=age<=still?age:age<still+hold?still:age-hold;
     return 10u|(countAlpha.load()<<4)|(uint32_t(snapshot&8191)<<11)|(uint32_t(frame/5)<<24);
 }
-static uint32_t scenePacket(uint64_t now) {
+static uint32_t scenePacket(uint64_t now,bool forMenu=false) {
     if(const auto cancel=cancelPacket(now)) return cancel;
     // Bits 0..3 hold the scene, 4..10 the transparency percentage. For save cards bit 31
     // skips the return flight when there was no recording capsule.
     const auto end=stopUntil.load();
     if(end>now) return finishScene.load()|finishStyle.load()|((finalSeconds.load()&0xfffff)<<11);
-    const bool live=dotWanted.load();
-    if(active && !live && !(current.load()&256))
+    // The menu follows the first accepted frame even with the external HUD off.
+    const bool live=forMenu ? active.load() && firstFrameMs.load() : dotWanted.load();
+    if(active && !live && (forMenu || !(current.load()&256)))
         return 4|(omnirec::transparency(current.load())<<4);
     const auto until=deadline.until(now);
     const auto state=visual(now,until,live,false);
@@ -1236,10 +1268,12 @@ uint32_t menuPacket() {
     const auto now=nowMs();
     const bool watching=menuWatching.load() && menuVisible(now);
     reserveMenu(now+350);
-    const auto packet=scenePacket(now);
+    const auto packet=scenePacket(now,true);
     const auto scene=packet&15;
     if(scene<5 || scene>8) {
         menuWatching=true;
+        // A Y preview must never replace the real countdown or its rewind.
+        if(scene>=10) return packet;
         // Scene 2 is menu-only. Keep bit 31 for recording the menu itself.
         if(const auto ring=feedback::previewRing(now))
             return 2u|(ring<<11)|(wantsMenuFrame()?0x80000000u:0u);
@@ -1266,7 +1300,7 @@ uint64_t hudPacket() {
            (uint64_t(hudLanguage.load())<<56);
 }
 enum class Gesture { Press, Release, Complete };
-static void countdownGesture(CountdownClock::Input source,Gesture event) {
+static void countdownGesture(CountdownClock::Input source,Gesture event,unsigned slot=0) {
     if(!pending.load()) return;
     std::scoped_lock lk(mutex);
     if(!pending || active) return;
@@ -1276,17 +1310,17 @@ static void countdownGesture(CountdownClock::Input source,Gesture event) {
     // Only a gesture that began on this countdown may cancel it.
     if(!deadline.held(source) || deadline.until(now)<=now) return;
     const auto left=deadline.until(now)-now;
+    feedback::owner.store(slot);
     feedback::notify(feedback::Cancel);
     cancelledAt=(now<<13)|(uint64_t(countdown(settings.load()))<<10)|((left+4)/5);
     deadline.start(0);
     pending=false;
     rec.sink.status("Ready");
 }
-void menuAction(uint32_t command) {
-    const unsigned source=command>>8;
+void menuAction(uint32_t request) {
+    const unsigned source=request>>8;
     if(source>9) return;
-    command&=255;
-    if(command==1 || command==2 || command==4) feedback::owner.store(source);
+    const auto command=request&255;
     if(command==3) {
         countdownGesture(CountdownClock::Menu,Gesture::Release);
         auto suppressed=Session::Suppressed;
@@ -1299,14 +1333,14 @@ void menuAction(uint32_t command) {
     // A late cancel must never turn into a stop/save on the first frame.
     if(command>=4 && command<=6) {
         countdownGesture(CountdownClock::Menu,command==4?Gesture::Complete:
-                         command==5?Gesture::Press:Gesture::Release);
+                         command==5?Gesture::Press:Gesture::Release,source);
         return;
     }
     if(pending.load()) return;
     if(command==PauseRecording || command==ResumeRecording) {
         if(active && firstFrameMs.load()) {
             u32 empty=0;
-            if(menuCommand.compare_exchange_strong(empty,command))
+            if(menuCommand.compare_exchange_strong(empty,request))
                 ams::os::SignalEvent(&commandWake);
         }
         return;
@@ -1314,7 +1348,7 @@ void menuAction(uint32_t command) {
     if((command==1 && !active) || (command==2 && active)) {
         if(command==2) menuSave=true;
         reserveMenu(nowMs()+350);
-        menuCommand=command;
+        menuCommand=request;
     }
 }
 bool sessionEnabled() { return background.load(); }
@@ -1381,10 +1415,11 @@ shortcut::Set shortcutConfig() {
     return set;
 }
 void replayShortcutInput() { if(background.load()) captureButton.replay(nowMs()); }
-void pauseShortcutInput() {
-    if(active.load() && firstFrameMs.load()) menuAction(suspended.load()?ResumeRecording:PauseRecording);
+void pauseShortcutInput(unsigned source) {
+    if(active.load() && firstFrameMs.load())
+        menuAction((suspended.load()?ResumeRecording:PauseRecording)|(source<<8));
 }
-void shortcutInput(bool down,bool completed) {
+void shortcutInput(bool down,bool completed,unsigned source) {
     // Called on the HID thread at press, completion and release. Keep the
     // original intent even if recording starts before the 500 ms threshold.
     static bool cancelling=false;
@@ -1395,9 +1430,9 @@ void shortcutInput(bool down,bool completed) {
         cancelling=pending.load();
         if(cancelling) countdownGesture(CountdownClock::Shortcut,Gesture::Press);
     } else if(cancelling) {
-        countdownGesture(CountdownClock::Shortcut,Gesture::Complete);
+        countdownGesture(CountdownClock::Shortcut,Gesture::Complete,source);
         cancelling=false;
-    } else if(background.load() && !pending.load()) keyRequest=true;
+    } else if(background.load() && !pending.load()) keyRequest=1u|(source<<8);
 }
 }
 

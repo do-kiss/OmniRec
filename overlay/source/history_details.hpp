@@ -1,7 +1,7 @@
 // Only one small tail read per frame. The history and details share the result.
 class DurationScan {
     static constexpr size_t Chunk=16384;
-    std::unique_ptr<unsigned char[]> buf;
+    omnirec::Buffer<unsigned char> buf;
     size_t part=0;
     u64 scanned=0,totalMs=0;
     FsFile file{};
@@ -11,6 +11,7 @@ class DurationScan {
 public:
     ~DurationScan() { closeFile(); }
     void reset() { closeFile(); target=nullptr; part=0; scanned=totalMs=0; }
+    void release() { reset(); buf.reset(); }
     void step(hist::Recording& rec) {
         if(!rec.length.empty()) return;
         if(rec.interrupted()) { rec.length=tr("Interrupted"); reset(); return; }
@@ -26,7 +27,8 @@ public:
         auto fail=[&] { rec.length=tr("Unreadable"); reset(); };
         const auto& f=rec.parts[part];
         if(f.durationMs) { complete(f.durationMs); return; }
-        if(!buf) buf=std::make_unique<unsigned char[]>(Chunk+25);
+        if(!buf) buf=omnirec::tryBuffer<unsigned char>(Chunk+25);
+        if(!buf) { fail(); return; }
         if(!opened) {
             auto fs=fsdevGetDeviceFileSystem("sdmc");
             const std::string path=recordPath(f.name);
@@ -57,7 +59,7 @@ static const std::string& lengthText(const hist::Recording& rec) {
 class RecordDetails : public tsl::Gui, private MediaScan {
     hist::Recording& entry;
     bool& refresh;
-    std::unique_ptr<RecoverySD> repair;
+    omnirec::Object<RecoverySD> repair;
     Item* recover=nullptr;
     u64 checkAt=0;
     unsigned progress=0;
@@ -75,8 +77,10 @@ class RecordDetails : public tsl::Gui, private MediaScan {
     void startRepair() {
         if(repair || refresh) return;
         if(!idle()) return abortRepair(tr("Wait for recording and saving to finish"));
-        repair.reset(new(std::nothrow) RecoverySD);
-        if(!repair || !repair->begin(entry.parts.back())) return abortRepair(tr("Recovery failed"));
+        scan.release();
+        repair=omnirec::tryObject<RecoverySD>();
+        if(!repair) return abortRepair(tr("Low memory"));
+        if(!repair->begin(entry.parts.back())) return abortRepair(tr("Recovery failed"));
         checkAt=uiTime()+500;
         progress=0;
         recover->clearValueColor();

@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as folder:
     cpp.write_text(r'''
 #include "menu.hpp"
 #include "omni_ini.hpp"
+#include "layout.hpp"
 #include <functional>
 #include <cassert>
 #include <atomic>
@@ -29,9 +30,10 @@ namespace ult { std::atomic<bool> simulatedBack{},simulatedSelect{}; }
 const char* tr(const char* text) {return text;}
 u32 reserved() {return omnirec::blockedBy(omnirec::UltraDefault);}
 int writes=0;
-bool fail=false;
+bool fail=false,busy=false;
 omnirec::Preferences disk{};
 bool sendSettings(u64 request,u32& rc) {
+    if(busy) {rc=1;return true;}
     if(fail) {rc=3; return true;}
     ++writes;
     return omnirec::applyUpdate(disk,request);
@@ -67,7 +69,22 @@ namespace tsl {
 }
 int errorInk() {return 4;}
 namespace ult { const char *CHECKMARK_SYMBOL="✓"; }
-u64 uiTime() { return 500; }
+u64 now=500,packetTick=500;
+u32 packet=1,showCount=1;
+u64 uiTime() { return now; }
+int shake(u64 age) {return age==20?7:0;}
+struct Renderer {
+    int x=0;
+    u64 since=0;
+    static int a(int ink){return ink;}
+    auto getTextDimensions(const std::string&,bool,int font){return std::pair{16*font,0};}
+};
+void paintLine(Renderer *r,const layout::Line& f,int x,int y,int ink,u64 since,int top,int bottom) {
+    assert(f.text=="Stop recording first" && f.width==134 && f.overflow==90);
+    assert(x>=78 && x+f.width<235 && y==72 && top==0 && bottom==97 && ink==errorInk());
+    r->x=x; r->since=since;
+}
+'''+method('struct RecordingLockNotice','static void drawLogo',main)+r'''
 namespace ult {
     void convertComboToUnicode(std::string& label) {
         assert(label!="CAPTURE");
@@ -214,8 +231,38 @@ int main() {
     fail=true;
     press(HidNpadButton_A);
     assert(e.set.pack()==original.pack() && disk.bindings.pack()==original.pack());
-    assert(e.heading.message=="Settings not saved");
+    assert(e.heading.message=="Settings not saved" && !recordingLock.pressed);
     fail=false;
+    busy=true;
+    e.choose(6);
+    press(HidNpadButton_A);
+    assert(e.set.pack()==original.pack() && disk.bindings.pack()==original.pack());
+    assert(e.heading.message.empty() && recordingLock.pressed==now);
+    Renderer r;
+    auto draw=[&](){return drawRecordingLock(&r,85,72,now);};
+    now+=20;
+    assert(draw() && r.x==92 && r.since==500);
+    packet=3;
+    now+=1000;
+    assert(warnIfRecording(1));
+    now+=20;
+    assert(draw() && r.x==92 && r.since==500); // only the shake restarts
+    now+=2400;
+    assert(draw()); // allow a full scroll before restoring the frozen clock
+    now+=1000;
+    assert(!draw() && !recordingLock.pressed);
+    for(unsigned scene:{1,2,3,4,11,12,13,14,15}) {
+        packet=scene;
+        assert(warnIfRecording(1) && draw());
+        packet=5;
+        assert(!draw());
+    }
+    packet=3;
+    assert(warnIfRecording(1)); ++showCount;
+    assert(!draw());
+    assert(warnIfRecording(1)); packet=0; packetTick=++now;
+    assert(!draw());
+    busy=false;
     e.choose(6);
     press(HidNpadButton_A);
     assert(e.set.pack()==original.exchanged(0,1).pack());
@@ -262,6 +309,6 @@ int main() {
 }
 ''')
     exe=Path(folder)/'editor'
-    subprocess.run(['c++','-std=c++20','-I',root/'common',cpp,'-o',exe],check=True)
+    subprocess.run(['c++','-std=c++20','-I',root/'common','-I',root/'overlay/source',cpp,'-o',exe],check=True)
     subprocess.run([exe],check=True)
 print('Shortcut editor: dialog touch bounds, fixed live preview, gesture rows, conflict drafts, no IPC until valid, back, swaps, reserved keys, failed write OK')

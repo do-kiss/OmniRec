@@ -1,6 +1,8 @@
 #pragma once
 namespace fb=omnirec::feedback;
-static constexpr const char *sceneLabels[]={"Recording started","While recording","Save complete","Countdown cancelled","Recording failed","Countdown"};
+static constexpr const char *sceneLabels[]={"Recording started","While recording","Save complete",
+    "Countdown cancelled","Recording failed","Countdown","Recording paused","While paused","Recording resumed"};
+static_assert(sizeof sceneLabels/sizeof *sceneLabels==fb::Count);
 static constexpr const char *motorLabels[]={"Off","Short pulse","Long pulse","Double pulse","Triple pulse"};
 static constexpr const char *lightLabels[]={"Off","One flash","Two flashes","Three flashes","Breathing","Heartbeat","Rapid flash","Steady","Slow blink"};
 static std::string effectLabel(fb::Effect e) {
@@ -135,7 +137,7 @@ class FeedbackMenu : public tsl::Gui {
     std::vector<unsigned> lights;
     const char *heading() const {
         if(scene==fb::Countdown) return tr("Countdown feedback");
-        return tr(scene==fb::Running?"HOME light":"Rumble");
+        return tr(fb::isLoop(scene)?"HOME light":"Rumble");
     }
     fb::Effect selection() const {
         auto e=effect;
@@ -188,15 +190,8 @@ class FeedbackMenu : public tsl::Gui {
         if(next.pack()==effect.pack()) return true;
         stopPreview();
         u32 rc=0;
-        bool ok=false;
-        if(!serviceIsActive(&server) && coreAbsent()) {
-            ok=omnirec::ini::setEffect<omnirec::ini::OverlayFile>(scene,next);
-        } else if(connectServer()) {
-            auto request=fb::request(scene,next);
-            ok=R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc)) && !rc;
-        }
-        if(!ok) {
-            title->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+        if(!sendSettings(fb::request(scene,next),rc) || rc) {
+            settingsError(title,rc);
             return false;
         }
         effect=next;
@@ -229,7 +224,7 @@ class FeedbackMenu : public tsl::Gui {
             pollAt=now+120;
             pollUntil=now+600;
             packetTick=0;
-        } else title->error(rc==1?tr("Stop recording first"):tr("Feedback unavailable"));
+        } else settingsError(title,rc,"Feedback unavailable");
     }
 public:
     FeedbackMenu(unsigned i,fb::Effect e,FeedbackItem *item,unsigned n):scene(i),seconds(n),effect(e),parent(item){}
@@ -309,14 +304,14 @@ public:
             list->addItem(timing);
             list->addItem(new AfterMiniHeading(tr("Rumble")));
         }
-        if(scene!=fb::Running) {
+        if(!fb::isLoop(scene)) {
             std::vector<std::string> names;
             for(auto label:motorLabels) names.emplace_back(tr(label));
             motor=choices("Rumble pattern",std::move(names));
             strength=bindBar(new Bar(tr("Rumble strength"),"",1,100,"%",nullptr,nullptr,{},"",false,false,-1,true,true));
             list->addItem(new Heading(tr("HOME light")));
         }
-        if(scene==fb::Running) lights={fb::Dark,fb::Solid,fb::Breathe,fb::Slow,fb::Heart};
+        if(fb::isLoop(scene)) lights={fb::Dark,fb::Solid,fb::Breathe,fb::Slow,fb::Heart};
         else {
             lights={fb::Dark,fb::Single,fb::Twice,fb::Thrice,fb::Breathe,fb::Heart};
             if(scene==fb::Failed) lights.push_back(fb::Rapid);
@@ -326,7 +321,7 @@ public:
         lamp=choices("Light pattern",std::move(names));
         brightness=bindBar(new Bar(tr("LED brightness"),"",1,15,"",nullptr,nullptr,{},"",false,false,-1,true,true));
         speed=choices("LED speed",{tr("Very slow"),tr("Slow"),tr("Standard"),tr("Fast"),tr("Very fast")});
-        if(scene!=fb::Countdown && scene!=fb::Running)
+        if(scene!=fb::Countdown && !fb::isLoop(scene))
             repeat=choices("LED repeats",{"1×","2×","3×","4×","5×"});
         hardware.refreshDevices();
         sync();
@@ -337,7 +332,7 @@ public:
 template<class Refresh> static void addFeedback(List *list,const omnirec::ini::Config& config,FeedbackItem *(&rows)[fb::Count],Refresh refresh) {
     auto header=new Heading(tr("Controller feedback"));
     list->addItem(header);
-    for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Saved,fb::Cancel,fb::Failed}) {
+    for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Pause,fb::Paused,fb::Resume,fb::Saved,fb::Cancel,fb::Failed}) {
         auto item=new FeedbackItem(tr(sceneLabels[i]));
         rows[i]=item;
         item->setEffect(config.controller.scenes[i]);
@@ -346,7 +341,7 @@ template<class Refresh> static void addFeedback(List *list,const omnirec::ini::C
             refresh(item->getInputMode()!=tsl::InputMode::Controller);
             if(item->isLocked) return true;
             omnirec::ini::Config cfg{};
-            if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) header->error(tr("Settings not saved"));
+            if(!omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) header->error(tr("Settings not saved"));
             else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],item,omnirec::countdown(cfg.recording.config));
             return true;
         });

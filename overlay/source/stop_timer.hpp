@@ -7,6 +7,8 @@ class TimerPage : public tsl::Gui {
     static constexpr int CustomY=QuickY+QuickH+10,CustomH=70;
     omnirec::timer::Picker picker;
     Picks stored;
+    unsigned limit=0;
+    bool readOnly=false;
     std::function<void(unsigned)> changed;
     std::string chips[Picks::Count],quickTitle;
     std::string times[Picks::Custom];
@@ -18,27 +20,56 @@ class TimerPage : public tsl::Gui {
     bool dragging=false,wheel=false;
 
     void fail(const char *message) { error=message; errorAt=uiTime(); }
-    // Coalesce a held direction or drag into a single INI update. No IPC
-    // or changes to the active recording limit until the user confirms.
-    bool flushPicks() {
-        picker.saveAfter=0;
-        if(stored==picker.picks) return true;
-        if(!omnirec::ini::saveTimerPicks(picker.picks)) {
-            fail(tr("Settings not saved"));
-            return false;
+    void setReadOnly(bool locked) {
+        if(readOnly==locked) return;
+        readOnly=locked;
+        // Discard unsaved edits and in-flight touches when a shortcut starts
+        // recording. The last picker selection can differ from the armed time.
+        picker=omnirec::timer::Picker(stored);
+        if(locked && (picker.seconds()!=limit || stored.selected==Picks::None)) {
+            picker.picks.selected=Picks::None;
+            picker.set(limit);
         }
+        wheel=dragging=false;
+        chip=-1;
+        error=nullptr;
+    }
+    void syncMode() {
+        const auto scene=packet&15;
+        setReadOnly(scene==1 || scene==3 || scene==4 || scene==5 || scene>=11);
+    }
+    bool denyEdit() {
+        if(!readOnly) return false;
+        wheel=dragging=false;
+        chip=-1;
+        if((packet&15)==5) fail(tr("Wait for recording and saving to finish"));
+        else warnIfRecording(1);
+        return true;
+    }
+    bool writeSetting(u64 request) {
+        u32 rc=0;
+        if(sendSettings(request,rc) && !rc) return true;
+        // The recorder can become busy between the last heartbeat and IPC.
+        if(warnIfRecording(rc)) setReadOnly(true);
+        else fail(tr("Settings not saved"));
+        return false;
+    }
+    // Coalesce a held direction or drag into one settings request. Quick
+    // picks are independent of the armed limit until A or Y confirms it.
+    bool flushPicks() {
+        syncMode();
+        picker.saveAfter=0;
+        if(readOnly || stored==picker.picks) return true;
+        if(!writeSetting(omnirec::timer::picksRequest(picker.picks))) return false;
         stored=picker.picks;
         return true;
     }
     void commit(bool disable) {
+        if(denyEdit()) return;
         const unsigned seconds=disable?0:picker.seconds();
         if(!disable && !seconds) { fail(tr("Set at least 1 second")); return; }
         if(!flushPicks()) return;
-        u32 rc=0;
-        if(!sendSettings(omnirec::timer::request(seconds),rc) || rc) {
-            fail(tr(rc==1?"Stop recording first":"Settings not saved"));
-            return;
-        }
+        if(!writeSetting(omnirec::timer::request(seconds))) return;
         changed(seconds);
         triggerSettingsFeedback();
         tsl::goBack();
@@ -160,6 +191,7 @@ class TimerPage : public tsl::Gui {
     }
     bool touch(tsl::elm::TouchEvent event,int x,int y,int w) {
         using T=tsl::elm::TouchEvent;
+        syncMode();
         auto chipAt=[&]() {
             for(int i=0;i<int(Picks::Count);++i) {
                 const auto rect=chipRect(i,w);
@@ -179,15 +211,21 @@ class TimerPage : public tsl::Gui {
         if(wheel) {
             const int delta=y-touchAnchor;
             if(std::abs(delta)>=38) {
+                if(denyEdit()) return true;
                 dragging=true;
                 picker.step(delta>0?1:-1,uiTime(),95);
                 touchAnchor=y;
             }
-            if(event==T::Release && !dragging && touchStart>=Mid-110 && std::abs(touchStart-Mid)>35)
+            if(event==T::Release && !dragging && touchStart>=Mid-110 && std::abs(touchStart-Mid)>35) {
+                if(denyEdit()) return true;
                 picker.step(touchStart<Mid?1:-1,uiTime());
+            }
         }
         if(event==T::Release) {
-            if(chip>=0 && chipAt()==chip) picker.preset(chip,uiTime());
+            if(chip>=0 && chipAt()==chip) {
+                if(denyEdit()) return true;
+                picker.preset(chip,uiTime());
+            }
             wheel=false; chip=-1;
         }
         error=nullptr;
@@ -213,7 +251,9 @@ class TimerPage : public tsl::Gui {
         }
     };
 public:
-    TimerPage(Picks initial,std::function<void(unsigned)> onSave):picker(initial),stored(initial),changed(std::move(onSave)) {
+    TimerPage(Picks initial,unsigned seconds,std::function<void(unsigned)> onSave):
+        picker(initial),stored(initial),limit(seconds),changed(std::move(onSave)) {
+        syncMode();
         for(unsigned i=0;i<Picks::Fixed;++i)
             chips[i]=formatLabel("{n} min",std::to_string(Picks::minutes[i]));
         for(unsigned i=0;i<Picks::Custom;++i)
@@ -224,6 +264,7 @@ public:
         if(picker.saveAfter) flushPicks();
     }
     void update() override {
+        syncMode();
         if(picker.saveAfter && (ult::isHidden.load() ||
            (!wheel && !picker.held && uiTime()>=picker.saveAfter))) flushPicks();
     }
@@ -235,11 +276,12 @@ public:
         return frame;
     }
     bool handleInput(u64 down,u64 held,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
+        syncMode();
         if(shown!=showCount) { shown=showCount; picker.release(); }
         const bool off=ult::simulatedNextPage.exchange(false) || (down&HidNpadButton_Y);
         if(down&HidNpadButton_B) {
             // If saving failed, show the error once and let a second B leave.
-            if(!picker.saveAfter || flushPicks()) tsl::goBack();
+            if(!picker.saveAfter || flushPicks() || readOnly) tsl::goBack();
             return true;
         }
         if(off || (down&HidNpadButton_A)) {
@@ -247,6 +289,7 @@ public:
             commit(off);
             return true;
         }
+        if((down&(HidNpadButton_X|KEY_UP|KEY_DOWN)) && denyEdit()) return true;
         if(down&HidNpadButton_X) { picker.cycle(uiTime()); error=nullptr; return true; }
         if(down&(KEY_LEFT|KEY_RIGHT)) {
             picker.focus((picker.column+((down&KEY_LEFT)?2:1))%3);

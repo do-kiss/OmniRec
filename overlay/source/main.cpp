@@ -8,6 +8,7 @@
 #include "menu.hpp"
 #include "hud_language.h"
 #include "history.hpp"
+#include "history_delete.hpp"
 #include "media_details.hpp"
 #include "recovery.hpp"
 #include "overlay_config.hpp"
@@ -16,9 +17,7 @@
 #include <cmath>
 #include <thread>
 #include <cJSON.h>
-#include "autostart.hpp"
 #include "module_item.hpp"
-#include "icon.hpp"
 #include "menu_card.hpp"
 #include "record_hold.hpp"
 #include "layout.hpp"
@@ -29,7 +28,7 @@ using Item=tsl::elm::ListItem;
 using Renderer=tsl::gfx::Renderer;
 #include "controls.hpp"
 static Service server{};
-// All pages share one save timeline, including when B returns to the home page.
+// All pages share the recorder timeline, including when B returns to the home page.
 static u64 saveStart=0,confirmed=0,packetTick=0;
 static u32 packet=0;
 static bool sendMenuPixels=false;
@@ -40,7 +39,9 @@ static void menuHeartbeat(bool fast=false) {
         saveStart=confirmed=packetTick=packet=0;
         return;
     }
-    if(packetTick && now-packetTick<((packet&15)==10 || (packet&15)==2?15u:(fast || saveStart)?25u:120u)) return;
+    const auto previous=packet&15;
+    const auto period=(previous>=10 || previous==2)?15u:(fast || saveStart)?25u:120u;
+    if(packetTick && now-packetTick<period) return;
     packetTick=now;
     sendMenuPixels=false;
     if(R_FAILED(serviceDispatchOut(&server,31,packet))) {
@@ -67,15 +68,21 @@ static void drawSave(Renderer *r,int cx,int cy,menuCard::Panel panel,unsigned fa
     menuCard::draw(r,cx,cy,confirmed?scene:5,saving?(packet>>11)&0xfffff:fallbackSeconds,
                    int(now-saveStart),confirmed?int(now-confirmed):0,saving?(packet>>4)&127:alpha,panel);
 }
-static void drawPageSave(Renderer *r) {
-    if(!saveStart && (packet&15)!=10) return;
+static bool drawCountdown(Renderer *r,int x,int y,menuCard::Panel panel) {
+    const auto scene=packet&15;
+    if(scene<10) return false;
+    // Cancellation carries its own rewind progress. Live digits carry total
+    // seconds and remaining milliseconds, including any hold on the countdown.
+    const auto data=scene==10?packet>>11:((packet>>24)<<16)|((packet>>11)&8191);
+    menuCard::draw(r,x,y,scene,data,0,0,(packet>>4)&127,panel);
+    return true;
+}
+static bool drawPageAnimation(Renderer *r) {
     const int x=tsl::cfg::FramebufferWidth/2,y=tsl::cfg::FramebufferHeight/2;
-    if((packet&15)==10) {
-        menuCard::draw(r,x,y,10,packet>>11,0,0,(packet>>4)&127);
-        return;
-    }
+    if(!saveStart) return drawCountdown(r,x,y,menuCard::Panel::Page);
     r->drawRoundedRect(x-138,y-104,276,208,22,Renderer::a(tsl::Color(1,1,1,14)));
     drawSave(r,x,y,menuCard::Panel::Page,0,0);
+    return true;
 }
 #include "locale.hpp"
 static unsigned showCount;
@@ -148,15 +155,65 @@ static std::string sizeText(u64 bytes) {
 namespace hist=omnirec::history;
 
 using List=tsl::elm::List;
-static void drawLogo(Renderer *r,s32 left,s32 top) {
+// A rejected setting can be far below its category heading. Keep the
+// notice on the fixed byline without replacing any page's own subtitle.
+struct RecordingLockNotice {
+    u64 since=0,pressed=0;
+    unsigned session=0;
+};
+static RecordingLockNotice recordingLock;
+static bool warnIfRecording(u32 rc) {
+    if(rc!=1) return false;
+    const auto now=uiTime();
+    // Repeated attempts shake again without restarting a long translation.
+    if(!recordingLock.pressed || recordingLock.session!=showCount)
+        recordingLock={now,now,showCount};
+    else recordingLock.pressed=now;
+    return true;
+}
+static constexpr int BylineWidth=235-85-16;
+static bool drawRecordingLock(Renderer *r,int x,int y,u64 now) {
+    if(!recordingLock.pressed) return false;
+    const auto scene=packet&15;
+    const auto age=now-recordingLock.pressed;
+    static const auto line=layout::fit(r,tr("Stop recording first"),BylineWidth,18,14);
+    const auto lifetime=std::max<u64>(2400,1700+layout::scrollMs(line.overflow));
+    if(recordingLock.session!=showCount || age>=lifetime ||
+       (scene==0 && packetTick>recordingLock.pressed) || (scene>=5 && scene<=10)) {
+        recordingLock={};
+        return false;
+    }
+    paintLine(r,line,x+shake(age),y,Renderer::a(errorInk()),recordingLock.since,0,97);
+    return true;
+}
+static void drawLogo(Renderer *r,s32 left,s32 top,const menuCard::PageStatus *status=nullptr) {
+    menuCard::PageLogo logo;
+    const auto now=status?uiTime():0;
+    if(status) {
+        static menuCard::PageMotion motion;
+        motion.update(status->scene,showCount,now);
+        logo.prepare(motion,now);
+    }
     for(unsigned y=0;y<52;++y) for(unsigned x=0;x<52;++x) {
-        tsl::Color c(Icon[y][x]);
+        tsl::Color c(logo.pixel(x,y));
         if(c.a) r->setPixelBlendDst(left+20+x,top+21+y,Renderer::a(c));
     }
     const auto ink=Renderer::a(tsl::defaultTextColor);
     const int dx=r->drawString("Omni",false,left+84,top+48,32,ink).first;
     r->drawString("Rec",false,left+84+dx,top+48,32,Renderer::a(tsl::Color(15,3,4,15)));
-    r->drawString(std::string("v" APP_VERSION "  ·  ")+authorName,false,left+85,top+72,15,Renderer::a(tsl::bannerVersionTextColor));
+    if(status && drawRecordingLock(r,left+85,top+72,now)) return;
+    if(status && status->scene) {
+        static layout::Line clock;
+        static unsigned lastSeconds=~0u;
+        if(lastSeconds!=status->seconds) {
+            clock=layout::fit(r,duration(status->seconds),BylineWidth,18);
+            lastSeconds=status->seconds;
+        }
+        const tsl::Color color(menuCard::mixPixel(tsl::defaultTextColor.rgba,menuCard::PauseAmber,logo.amber));
+        paintLine(r,clock,left+85,top+72,Renderer::a(color),0,0,97);
+    } else {
+        r->drawString(std::string("v" APP_VERSION "  ·  ")+authorName,false,left+85,top+72,15,Renderer::a(tsl::bannerVersionTextColor));
+    }
 }
 
 // The frame owns the second line, so a page can update it without replacing
@@ -168,16 +225,17 @@ struct PageDetail {
 };
 static void setPageHeader(tsl::elm::HeaderOverlayFrame *frame,std::string title,const PageDetail* detail=nullptr) {
     frame->setHeader(new tsl::elm::CustomDrawer([title,detail](Renderer *r,s32 left,s32 top,s32 width,s32) {
-        drawLogo(r,left,top);
+        static menuCard::PageStatus status;
+        status.update(packet,packetTick);
+        drawLogo(r,left,top,&status);
         r->drawRect(left+235,top+15,1,66,r->aWithOpacity(tsl::topSeparatorColor));
-        const auto line=[&](const std::string &text,int y,int font,tsl::Color ink) {
-            const int room=width-267;
-            auto f=layout::fit(r,text,room,font);
+        const int room=width-267;
+        const auto line=[&](const layout::Line &f,int y,tsl::Color ink) {
             paintLine(r,f,left+235+(width-235-f.width)/2,top+y,Renderer::a(ink),0,0,97);
         };
-        const bool twoLines=detail && !detail->text.empty();
-        line(title,twoLines?44:57,26,tsl::defaultTextColor);
-        if(twoLines) line(detail->text,72,detail->font,detail->ink);
+        const bool hasDetail=detail && !detail->text.empty();
+        line(layout::fit(r,title,room,26),hasDetail?44:57,tsl::defaultTextColor);
+        if(hasDetail) line(layout::fit(r,detail->text,room,detail->font),72,detail->ink);
     }));
 }
 // Ultrahand draws the UI into a block-linear RGBA4444 surface even on
@@ -201,11 +259,13 @@ static void submitMenu(Renderer *r) {
     // that case use a temporary ordinary heap buffer for the duration of IPC.
     static bool stage=false;
     if(!stage && R_SUCCEEDED(submit(src))) { next=now+33; return; }
-    std::unique_ptr<u8[]> copy(new(std::nothrow) u8[bytes]);
-    if(copy) {
-        std::memcpy(copy.get(),src,bytes);
-        if(R_SUCCEEDED(submit(copy.get()))) { stage=true; next=now+50; return; }
+    auto copy=omnirec::tryBuffer<u8>(bytes);
+    if(!copy) {
+        // Drop only this menu sample. Retry direct mapping before another copy.
+        stage=false; next=now+100; return;
     }
+    std::memcpy(copy.get(),src,bytes);
+    if(R_SUCCEEDED(submit(copy.get()))) { stage=true; next=now+50; return; }
     stage=false;
     next=now+500;
 }
@@ -225,7 +285,7 @@ public:
     }
     void draw(Renderer *r) override {
         drawBase(r);
-        drawPageSave(r);
+        drawPageAnimation(r);
         submitMenu(r);
     }
 };
@@ -236,12 +296,24 @@ static std::string recordPath(const std::string& name) {
     return std::string(recordDir)+"/"+name;
 }
 #include "recording_files.hpp"
-static bool loadCatalog(hist::Catalog& out) {
-    auto files=std::make_unique<RecordingFiles<16>>();
-    while(files->step(out)) {}
-    if(files->failed) return false;
-    out.finish();
+static bool loadCatalog(hist::Catalog& out,bool writing,hist::Catalog& previous) {
+    {
+        RecordingFiles<16> files(writing);
+        while(files.step(out)) {}
+        if(files.failed) return false;
+    }
+    out.finish(&previous);
     return true;
+}
+static hist::DeleteCheck::Result verifyDeletion(const hist::Catalog& catalog,const hist::Selection& marks,size_t selected) {
+    using Check=hist::DeleteCheck;
+    Check check;
+    const auto status=check.prepare(catalog.entries,marks,selected);
+    if(status!=Check::Valid) return status;
+    RecordingFiles<8> files;
+    if(files.lowMemory()) return Check::LowMemory;
+    while(files.step(check)) {}
+    return files.failed?Check::ReadError:check.result();
 }
 static bool readWriter(std::string& group,bool& busy);
 #include "recovery_sd.hpp"
@@ -251,23 +323,13 @@ static void drawPreviewRing(Renderer *r);
 class RecorderFrame : public tsl::elm::HeaderOverlayFrame {
     tsl::Gui *owner;
     const bool history;
-    bool showingBootHint=false,moduleLocked=false;
 public:
     bool previewControls=false,previewEnabled=false,timerControls=false;
     const bool* historyRightTime=nullptr;
-    Item *module=nullptr;
-    Heading *controlsTitle=nullptr;
     explicit RecorderFrame(tsl::Gui *gui,bool right=false):HeaderOverlayFrame(97),owner(gui),history(right){}
     void draw(Renderer *r) override {
         auto *focused=owner->getFocusedElement();
-        const bool onModule=module && focused==module;
         const bool locked=focused && focused->isLockedFocus();
-        if(controlsTitle && (showingBootHint!=onModule || (onModule && moduleLocked!=locked))) {
-            showingBootHint=onModule;
-            moduleLocked=locked;
-            if(onModule) controlsTitle->setText(std::string(tr("Controls   Auto-start"))+ult::DIVIDER_SYMBOL+" "+tr(locked?"Locked":"Toggle"));
-            else controlsTitle->setText(tr("Controls"));
-        }
         menuHeartbeat();
         if(!r->drawGlassBackdrop()) {
             if(!ult::limitedMemory && !ult::refreshWallpaper.load() && !ult::wallpaperData.empty() && ult::correctFrameSize)
@@ -311,8 +373,10 @@ public:
         }
         if(m_header) m_header->frame(r);
         if(m_contentElement) m_contentElement->frame(r);
-        if(history || previewControls || timerControls) drawPageSave(r);
-        if(previewControls && !saveStart && (packet&15)!=10) drawPreviewRing(r);
+        if(history || previewControls || timerControls) {
+            const bool animating=drawPageAnimation(r);
+            if(previewControls && !animating) drawPreviewRing(r);
+        }
         tsl::drawEdgeSeparator(r);
         submitMenu(r);
     }
@@ -326,8 +390,8 @@ static bool processAbsent(u64 tid) {
 static bool coreAbsent() { return processAbsent(Core); }
 // Snapshot and ID come from the same recorder lock as start/stop and
 // final renaming. An unavailable core is distinct from a verified shutdown.
-static bool readWriter(std::string& group,bool& busy) {
-    group.clear();
+static bool readWriterId(char (&id)[33],bool& busy) {
+    id[0]=0;
     busy=false;
     if(coreAbsent()) return true;
     omnirec::Info info{};
@@ -335,30 +399,42 @@ static bool readWriter(std::string& group,bool& busy) {
     if(info.active==1) {
         char hex[32];
         omnirec::dates::idHex(hex,info.recordingId);
-        group.assign(hex,sizeof hex);
-        if(group.find_first_not_of('0')==std::string::npos) return false;
+        if(std::all_of(hex,hex+sizeof hex,[](char c){return c=='0';})) return false;
+        std::memcpy(id,hex,sizeof hex);
+        id[sizeof hex]=0;
     } else busy=info.active || info.busy;
     return true;
 }
+static bool readWriter(std::string& group,bool& busy) {
+    char id[33];
+    if(!readWriterId(id,busy)) return false;
+    group=id;
+    return true;
+}
 static const char* deletionBlock(const hist::Recording& entry) {
-    std::string group;
+    char group[33];
     bool busy=false;
-    if(!readWriter(group,busy)) return tr("Cannot read status");
+    if(!readWriterId(group,busy)) return tr("Cannot read status");
     if(busy || entry.parts.empty()) return tr("Wait for recording and saving to finish");
     for(const auto& part:entry.parts)
-        if(!group.empty() && part.group==group) return tr("Wait for recording and saving to finish");
+        if(group[0] && part.group==group) return tr("Wait for recording and saving to finish");
     return nullptr;
 }
-#include "history_ui.hpp"
-
 static bool sendSettings(u64 request,u32 &rc) {
-    if(serviceIsActive(&server)) {
-        if(R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) return true;
-        serviceClose(&server);
-    }
-    if(!coreAbsent()) return false;
+    // Never fall back to a local write on an IPC failure. A shortcut may
+    // already have started a recording while this page was open.
     rc=0;
-    return omnirec::ini::saveRecording(request);
+    if(!serviceIsActive(&server)) {
+        if(coreAbsent()) return omnirec::ini::saveRecording(request);
+        if(!connectServer()) return false;
+    }
+    if(R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) return true;
+    serviceClose(&server);
+    return false;
+}
+#include "history_ui.hpp"
+static void settingsError(Heading *heading,u32 rc,const char *fallback="Settings not saved") {
+    if(!warnIfRecording(rc)) heading->error(tr(fallback));
 }
 #include "naming_ui.hpp"
 
@@ -379,7 +455,7 @@ public:
                 u32 rc=0;
                 if(!sendSettings(omnirec::layerRequest(raw,layer,on),rc) || rc) {
                     item->setState(!on);
-                    title->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+                    settingsError(title,rc);
                     return;
                 }
                 mask=on?mask|bit:mask&~bit;
@@ -457,7 +533,7 @@ class IndicatorsMenu : public tsl::Gui {
             if(!rows[i]) continue;
             rows[i]->setCapabilities(hardware.caps);
             lockFeedback(rows[i],!hardware.caps || (i==fb::Countdown && !seconds) ||
-                         (i==fb::Running && !(hardware.caps&fb::Controller::LightAvailable)));
+                         (fb::isLoop(i) && !(hardware.caps&fb::Controller::LightAvailable)));
         }
     }
     void refresh() {
@@ -474,7 +550,7 @@ class IndicatorsMenu : public tsl::Gui {
         u32 rc=0;
         if(!sendSettings(omnirec::updateRequest(raw,nextCount),rc) || rc) {
             refresh();
-            notice->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+            settingsError(notice,rc);
             return;
         }
         config=raw;
@@ -528,7 +604,7 @@ public:
         bind(alpha);
 
         omnirec::ini::Config cfg{};
-        if(omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) addFeedback(list,cfg,rows,[this](bool touch) {
+        if(omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) addFeedback(list,cfg,rows,[this](bool touch) {
             if(hardware.refreshDevices(HidNpadButton_A,touch)) updateCountdownRow(delay->getIndex());
         });
         hardware.refreshDevices(HidNpadButton_A,Item::getInputMode()!=tsl::InputMode::Controller,true);
@@ -563,7 +639,7 @@ class Settings : public tsl::Gui {
         u32 rc=0;
         if(!sendSettings(toggleFormat?omnirec::formatRequest(raw,!mp4):omnirec::updateRequest(raw,nextCount),rc) || rc) {
             refresh();
-            notice->error(rc==1?tr("Stop recording first"):tr("Settings not saved"));
+            settingsError(notice,rc);
             return;
         }
         if(toggleFormat) mp4=!mp4;
@@ -611,7 +687,7 @@ public:
         naming=row(tr("File naming"),7);
         format=row(tr("File format"),8);
         omnirec::ini::Config cfg{};
-        const bool loaded=omnirec::ini::load<omnirec::ini::OverlayFile>(cfg);
+        const bool loaded=omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg);
         if(loaded) bindings=cfg.recording.bindings;
         auto debugTitle=new Heading(tr("Debug"));
         list->addItem(debugTitle);
@@ -619,16 +695,9 @@ public:
         logging->setStateChangedListener([debugTitle,logging](bool on) {
             u32 rc=0;
             const u64 request=on?omnirec::ini::LogOn:omnirec::ini::LogOff;
-            bool saved=false;
-            if(serviceIsActive(&server)) {
-                if(R_SUCCEEDED(serviceDispatchInOut(&server,21,request,rc))) saved=rc==0;
-                else serviceClose(&server);
-            }
-            if(!serviceIsActive(&server) && coreAbsent())
-                saved=omnirec::ini::change<omnirec::ini::OverlayFile>(nullptr,nullptr,&on);
-            if(!saved) {
+            if(!sendSettings(request,rc) || rc) {
                 logging->setState(!on);
-                debugTitle->error(tr("Settings not saved"));
+                settingsError(debugTitle,rc);
             } else debugTitle->setText(tr("Debug"));
         });
         list->addItem(logging);
@@ -640,6 +709,7 @@ public:
 };
 
 static void drawBrand(Renderer *r,s32 left,s32 top,s32 width,s32) {
+    recordingLock={};
     drawLogo(r,left,top);
     static u64 tick=0,available=0;
     static bool valid=false;
@@ -743,6 +813,53 @@ public:
         setBoundaries(getX(),getY(),getWidth(),height);
     }
 };
+// Keep the Y hint stationary when a locked background toggle rejects A.
+class ControlsHeading : public HomeHeading {
+    tsl::Gui *owner;
+    Item *module;
+    layout::Row labels{};
+    int measuredWidth=0;
+    bool wasLocked=false;
+    unsigned shown=0;
+    u64 deniedSince=0;
+public:
+    ControlsHeading(tsl::Gui *gui,Item *item):HomeHeading(tr("Controls")),owner(gui),module(item) {}
+    void denied() {
+        if(!module->isLockedFocus()) return;
+        deniedSince=uiTime();
+        shown=showCount;
+    }
+    void draw(Renderer *r) override {
+        if(owner->getFocusedElement()!=module) {
+            deniedSince=0;
+            return HomeHeading::draw(r);
+        }
+        const bool locked=module->isLockedFocus();
+        const int room=int(getWidth())-24;
+        if(room!=measuredWidth || wasLocked!=locked) {
+            measuredWidth=room;
+            wasLocked=locked;
+            labels=layout::row(r,std::string(tr("Controls   Auto-start"))+ult::DIVIDER_SYMBOL,
+                               std::string(" ")+tr(locked?"Locked":"Toggle"),room,16,16,locked?8:0);
+        }
+        const auto age=deniedSince?uiTime()-deniedSince:0;
+        if(!locked || shown!=showCount || age>=360) deniedSince=0;
+        const int x=getX()+21,y=getBottomBound()-16;
+        const auto separator=r->aWithOpacity(tsl::headerSeparatorColor);
+        if(ult::useSwitch2Style) r->drawRoundedRectSingleThreaded(getX()+7,y-17,4,22,1,separator);
+        else r->drawRect(getX()+7,y-17,4,22,separator);
+        const auto &prefix=labels.left;
+        if(prefix.overflow) r->enableScissoring(x,y-22,prefix.width,32);
+        const int scroll=prefix.overflow?layout::offset(prefix.overflow,uiTime()):0;
+        r->drawStringWithColoredSections(prefix.text,false,tsl::s_dividerSpecialChars,x-scroll,y,
+                                         prefix.font,tsl::headerTextColor,tsl::textSeparatorColor);
+        if(prefix.overflow) r->disableScissoring();
+        // Four pixels per side keep the moving glyph clear of the divider.
+        const int dx=deniedSince?std::clamp(shake(age),-4,4):0;
+        paintLine(r,labels.right,x+prefix.width+(locked?4:0)+dx,y,
+                  deniedSince?Renderer::a(errorInk()):tsl::headerTextColor);
+    }
+};
 #include "stop_timer.hpp"
 class RecordingHeading : public HomeHeading {
     tsl::Gui *owner;
@@ -837,7 +954,7 @@ class RecordButton : public RecordRow {
         r->drawString(m_value,false,getX()+m_maxWidth+47+shake(uiTime()-deniedSince),y,20,errorInk());
     }
 public:
-    enum class Icon { None, Start, Stop };
+    enum class Icon { None, Start, Cancel, Stop };
     Icon icon=Icon::Start;
     bool touchHeld() const { return touching; }
     RecordButton():RecordRow(tr("Start recording")) { enableTouchHolding(); }
@@ -901,9 +1018,10 @@ public:
         RecordRow::drawInset(r,inset);
         if(!inset) return;
         const int cx=getX()+homeIconCenter,cy=getY()+m_listItemHeight/2;
-        const auto red=Renderer::a(isLocked?tsl::offTextColor:tsl::Color(15,3,4,15));
-        if(icon==Icon::Start) r->drawUniformRoundedRect(cx-9,cy-9,18,18,red);
-        else r->drawRoundedRect(cx-8,cy-8,16,16,2,red);
+        const auto ink=isLocked?tsl::offTextColor:tsl::Color(15,3,4,15);
+        if(icon==Icon::Cancel) menuCard::drawCancel(r,cx,cy,ink);
+        else if(icon==Icon::Start) r->drawUniformRoundedRect(cx-9,cy-9,18,18,Renderer::a(ink));
+        else r->drawRoundedRect(cx-8,cy-8,16,16,2,Renderer::a(ink));
     }
 };
 
@@ -1168,7 +1286,7 @@ class Menu : public tsl::Gui {
     }
     static u64 clockMs() { return uiTime(); }
     void syncTimer() {
-        timerRow->isLocked=starting || requestPending || saveStart || (online?bool(info.active):!absent);
+        timerRow->isLocked=starting || requestPending || saveStart || (!online && !absent);
         // Use the same pause-adjusted snapshot as the elapsed clock.
         const bool live=showSnapshot() && info.active==1 && info.height && !saveStart;
         timerRow->sync(info.stopSeconds,live,info.seconds);
@@ -1217,21 +1335,9 @@ class Menu : public tsl::Gui {
     }
     bool drawAnimation(Renderer *r,int cx,int cy,bool banner) {
         const auto panel=banner?menuCard::Panel::HomeWithStatus:menuCard::Panel::Home;
-        const auto scene=packet&15;
-        if(saveStart) {
-            drawSave(r,cx,cy,panel,info.seconds,info.countdownAlpha);
-            return true;
-        }
-        if(scene==10) {
-            menuCard::draw(r,cx,cy,scene,packet>>11,0,0,(packet>>4)&127,panel);
-            return true;
-        }
-        if(info.active==2 && scene>=11 && scene<=15) {
-            const auto data=((packet>>24)<<16)|((packet>>11)&8191);
-            menuCard::draw(r,cx,cy,scene,data,0,0,info.countdownAlpha,panel);
-            return true;
-        }
-        return false;
+        if(!saveStart) return drawCountdown(r,cx,cy,panel);
+        drawSave(r,cx,cy,panel,info.seconds,info.countdownAlpha);
+        return true;
     }
     void draw(Renderer *r,s32 x,s32 y,s32 w) {
         using namespace tsl::style::color;
@@ -1387,20 +1493,16 @@ public:
         timerRow->setClickListener([this](u64 b) {
             if(!(b&HidNpadButton_A)) return false;
             if(!refreshForInput()) return true;
-            if(online && info.active) {
-                notice(tr("Wait for recording and saving to finish"));
-                return true;
-            }
             if(starting || (!online && !coreAbsent())) {
                 notice(starting?tr("Starting module…"):tr("Cannot read status"));
                 return true;
             }
             omnirec::ini::Config cfg{};
-            if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) {
+            if(!omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) {
                 notice(tr("Cannot read settings"));
                 return true;
             }
-            tsl::changeTo<TimerPage>(cfg.timerPicks,[this](unsigned seconds) {
+            tsl::changeTo<TimerPage>(cfg.timerPicks,online?info.stopSeconds:cfg.recording.stopSeconds,[this](unsigned seconds) {
                 info.stopSeconds=seconds;
                 syncTimer();
                 next=0;
@@ -1408,19 +1510,20 @@ public:
             return true;
         });
         list->addItem(timerRow);
-        frame->controlsTitle=new HomeHeading(tr("Controls"));
-        list->addItem(frame->controlsTitle);
+        module=new AutoRow<AutoStartToggleListItem>(tr("sys-module"),std::string("")+tr("Off"));
+        auto *controlsTitle=new ControlsHeading(this,module);
+        list->addItem(controlsTitle);
         options=new AutoRow<Item>(tr("Settings"),ult::DROPDOWN_SYMBOL);
         options->setClickListener([this](u64 b) {
             if(!(b&HidNpadButton_A)) return false;
             if(!refreshForInput()) return true;
-            if(online && info.active) {
-                notice(tr("Wait for recording and saving to finish"));
-            } else if(online) {
+            // Browsing is safe while recording. The recorder validates each
+            // write against its current state, including starts from a shortcut.
+            if(online) {
                 tsl::changeTo<Settings>(info.config,info.countdownAlpha,bool(info.videoFlags&1),info.captureStatus,info.gapStep,u8((info.videoFlags>>1)&omnirec::AllLayers));
             } else if(!starting && coreAbsent()) {
                 omnirec::ini::Config cfg{};
-                if(!omnirec::ini::load<omnirec::ini::OverlayFile>(cfg)) {
+                if(!omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) {
                     notice(tr("Cannot read settings"));
                 } else {
                     const u32 raw=cfg.recording.config;
@@ -1430,24 +1533,31 @@ public:
             return true;
         });
         list->addItem(options);
-        module=new AutoRow<AutoStartToggleListItem>(tr("sys-module"),std::string("")+tr("Off"));
-        frame->module=module;
         module->isLocked=true;
-        module->setClickListener([this](u64 b) {
+        module->setClickListener([this,controlsTitle](u64 b) {
             if(b&HidNpadButton_A) {
-                if(!refreshForInput()) return true;
+                if(!refreshForInput()) {
+                    controlsTitle->denied();
+                    return true;
+                }
                 refreshModule();
-                if(absent && conflict!=CaptureFree) shakeStart=clockMs();
-                else if(module->isLocked) module->shakeHighlight(tsl::FocusDirection::Right,true);
-                else switchBackground(!(online && info.enabled));
+                if(module->isLocked) {
+                    controlsTitle->denied();
+                    if(absent && conflict!=CaptureFree) shakeStart=clockMs();
+                    else module->shakeHighlight(tsl::FocusDirection::Right,true);
+                } else switchBackground(!(online && info.enabled));
                 return true;
             }
             if(b&HidNpadButton_Y) {
-                const auto state=omnirec::flipBoot();
-                if(state==omnirec::BootState::Error) notice(tr("Cannot update auto-start"));
-                else {
+                const auto state=omnirec::bootState();
+                const bool enable=state==omnirec::BootState::Off;
+                u32 rc=0;
+                if(state==omnirec::BootState::Error ||
+                   !sendSettings(enable?omnirec::ini::BootOn:omnirec::ini::BootOff,rc) || rc) {
+                    notice(rc==1?tr("Stop recording first"):tr("Cannot update auto-start"));
+                } else {
                     triggerSettingsFeedback();
-                    notice(state==omnirec::BootState::On?tr("Auto-start on"):tr("Auto-start off"),false);
+                    notice(enable?tr("Auto-start on"):tr("Auto-start off"),false);
                 }
                 refreshModule();
                 return true;
@@ -1481,11 +1591,13 @@ public:
         }
         const u32 pauseAction=advancePause(down,held);
         if(pauseAction) {
+            const auto source=FeedbackAvailability::inputSlot(HidNpadButton_X);
             // A shortcut may have changed state during the hold. Verify only on
             // completion, never poll the recorder per frame while X is held.
             if(refreshForInput() && canPause() &&
                omnirec::paused(info)==(pauseAction==omnirec::ResumeRecording)) {
-                if(R_FAILED(serviceDispatchIn(&server,28,pauseAction))) notice(tr("Module connection failed"));
+                const u32 routedCommand=pauseAction|(source<<8);
+                if(R_FAILED(serviceDispatchIn(&server,28,routedCommand))) notice(tr("Module connection failed"));
                 else {
                     noticeUntil=0;
                     next=armGetSystemTick()+armNsToTicks(120000000);
@@ -1601,19 +1713,16 @@ public:
         recordTitle->sync(info,enabled && !requestPending);
         syncTimer();
         action->isLocked=!enabled;
-        options->isLocked=starting || (online?bool(info.active):!absent);
+        options->isLocked=starting || (!online && !absent);
         action->clearTextColor();
         action->icon=!enabled || !info.active?RecordButton::Icon::Start:
-                     info.active==2?RecordButton::Icon::None:RecordButton::Icon::Stop;
+                     info.active==2?RecordButton::Icon::Cancel:RecordButton::Icon::Stop;
         action->setText(!enabled?tr("Start recording"):online&&info.active==2?tr("Cancel countdown"):online&&info.active?tr("Stop and save"):start);
         const bool disabled=!starting && (absent || (online && !info.enabled));
         action->setValue(enabled && info.active==2?"":enabled?recordingShortcut(info.config,info.captureStatus):
                          disabled?tr("Enable module"):starting?tr("Starting"):"",!disabled);
         if(disabled) action->setValueColor(tsl::Color(15,3,4,15));
         else action->clearValueColor();
-        if(showSnapshot() && info.active) options->setValue(tr("After recording"),true);
-        else options->setValue(ult::DROPDOWN_SYMBOL);
-
     }
 };
 class Recorder : public tsl::Overlay {

@@ -52,6 +52,15 @@ inline unsigned number(View v,unsigned digits=4) {
 }
 // Dedicated settings command payloads, outside the valid tap interval range.
 inline constexpr uint64_t LogOff=0xf100000000000000ULL,LogOn=LogOff+1;
+inline constexpr uint64_t BootOff=0xec00000000000000ULL,BootOn=BootOff+1;
+// Only persist the line the user changed. A temporary change to the other
+// line during recording must not leak into a later idle edit.
+constexpr uint64_t historyRequest(bool right,bool value) {
+    return (0xebULL<<56)|(uint64_t(right)<<1)|uint64_t(value);
+}
+constexpr bool viewRequest(uint64_t request) {
+    return (request>>56)==timer::PicksOption || (request&~3ULL)==historyRequest(false,false);
+}
 struct Config {
     Preferences recording{};
     bool showNames=true,logging=false;
@@ -65,7 +74,10 @@ static_assert([] {
         if(!DefaultConfig.controller.scenes[i].valid(i)) return false;
     return true;
 }());
-inline constexpr const char *scenes[]={"start","recording","saved","cancelled","failed","countdown"};
+inline constexpr const char *scenes[]={"start","recording","saved","cancelled","failed","countdown",
+                                       "pause","paused","resume"};
+static_assert(sizeof scenes/sizeof *scenes==feedback::Count);
+static_assert(29+feedback::Count<40); // Keep controller and history fields below the shortcut bits.
 inline constexpr const char *motors[]={"off","short","long","double","triple"};
 inline constexpr const char *lights[]={"off","single","double","triple","breathe","heartbeat","rapid","solid","slow"};
 inline bool readEffect(View v,unsigned scene,feedback::Effect& e) {
@@ -301,10 +313,18 @@ template<class FS> bool recover() {
     if(FS::missing(file) && !FS::missing(backup)) return FS::move(backup,file);
     return true;
 }
-template<class FS> bool readConfig(Config& out) {
+template<class FS> bool readConfig(Config& out,const char *path=file) {
     char text[ConfigBytes];
-    const auto n=FS::read(file,text,sizeof text);
+    const auto n=FS::read(path,text,sizeof text);
     return n && decode({text,n},out);
+}
+// Browsing never creates a file or renames a backup, even if the live INI
+// disappears. Only initialization and an accepted edit may repair it.
+template<class FS> bool inspect(Config& out) {
+    if(!FS::missing(file)) return readConfig<FS>(out);
+    if(!FS::missing(backup)) return readConfig<FS>(out,backup);
+    out=DefaultConfig;
+    return true;
 }
 template<class FS> bool save(const Config& config) {
     char text[ConfigBytes];
@@ -334,6 +354,23 @@ template<class FS> bool setEffect(unsigned scene,feedback::Effect e) {
     Config config{};
     if(!e.valid(scene) || !load<FS>(config)) return false;
     config.controller.scenes[scene]=e;
+    return save<FS>(config);
+}
+template<class FS> bool saveView(uint64_t request) {
+    if(!viewRequest(request)) return false;
+    const bool timerEdit=(request>>56)==timer::PicksOption;
+    const auto picks=timer::unpackPicks(request);
+    if(timerEdit && !picks.valid()) return false;
+    Config config{};
+    if(!load<FS>(config)) return false;
+    if(timerEdit) {
+        if(config.timerPicks==picks) return true;
+        config.timerPicks=picks;
+    } else {
+        bool& line=(request&2)?config.rightTime:config.showNames;
+        if(line==bool(request&1)) return true;
+        line=request&1;
+    }
     return save<FS>(config);
 }
 // The overlay issues settings IPC synchronously. Read the other sections from

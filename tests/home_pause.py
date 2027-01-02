@@ -17,6 +17,9 @@ with tempfile.TemporaryDirectory() as folder:
 #include <cassert>
 using u64=uint64_t;
 using u32=uint32_t;
+struct FeedbackAvailability {
+    static unsigned inputSlot(u64 mask){assert(mask==4);return 9;}
+};
 struct HidTouchState {};
 struct HidAnalogStickState {};
 struct History {};
@@ -111,7 +114,8 @@ int main() {
         assert(!m.queries && !m.commands && !m.last.viewing());
         m.input(500,0,X);
         assert(m.queries==1 && m.commands==1 && !m.draw().fill);
-        assert(m.command==(paused?omnirec::ResumeRecording:omnirec::PauseRecording));
+        assert((m.command&255)==(paused?omnirec::ResumeRecording:omnirec::PauseRecording));
+        assert(m.command>>8==9);
         m.input(1200,X,X);
         assert(m.commands==1);
     }

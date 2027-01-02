@@ -1,5 +1,6 @@
 #pragma once
 #include "omni_ini.hpp"
+#include "autostart.hpp"
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -7,6 +8,7 @@
 
 namespace omnirec::ini {
 struct OverlayFile {
+    static bool setBoot(bool enabled) { return omnirec::setBoot(enabled); }
     static void prepare() {
         mkdir("sdmc:/config",0777);
         mkdir(OMNI_CONFIG_DIR,0777);
@@ -36,27 +38,24 @@ struct OverlayFile {
 // Same request format as the core. Partial edits preserve countdown opacity
 // and the history view even when no recorder process is running.
 inline bool saveRecording(uint64_t request) {
+    if(viewRequest(request)) return saveView<OverlayFile>(request);
+    if(request==BootOn || request==BootOff) return OverlayFile::setBoot(request==BootOn);
+    if(request==LogOn || request==LogOff) {
+        const bool on=request==LogOn;
+        return change<OverlayFile>(nullptr,nullptr,&on);
+    }
+    if((request>>56)==(feedback::Command>>56)) {
+        unsigned scene;
+        feedback::Effect effect{};
+        return feedback::decode(request,scene,effect) && setEffect<OverlayFile>(scene,effect);
+    }
     Config cfg{};
     if(!load<OverlayFile>(cfg) || !applyUpdate(cfg.recording,request)) return false;
     return save<OverlayFile>(cfg);
 }
-inline bool saveTimerPicks(const timer::QuickPicks& picks) {
-    Config config{};
-    if(!load<OverlayFile>(config)) return false;
-    if(config.timerPicks==picks) return true;
-    config.timerPicks=picks;
-    return save<OverlayFile>(config);
-}
-inline bool saveHistory(bool names,bool rightTime) {
-    Config config{};
-    if(!load<OverlayFile>(config)) return false;
-    config.showNames=names;
-    config.rightTime=rightTime;
-    return save<OverlayFile>(config);
-}
 inline bool loadHistory(bool& names,bool& rightTime) {
     Config config{};
-    if(!load<OverlayFile>(config)) return false;
+    if(!inspect<OverlayFile>(config)) return false;
     names=config.showNames;
     rightTime=config.rightTime;
     return true;

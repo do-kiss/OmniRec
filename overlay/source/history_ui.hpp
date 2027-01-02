@@ -6,8 +6,8 @@ class History : public tsl::Gui {
     static constexpr int Header=116,Row=Timeline::Row,Band=Timeline::Band;
     Timeline timeline;
     hist::Selection marks;
-    std::vector<int> offsets;
-    std::vector<size_t> flights;
+    std::array<size_t,Timeline::MaxFlights> flights{};
+    size_t flightCount=0;
     bool painting=false,refreshCopies=false;
     hist::Catalog catalog;
     Hold hold;
@@ -15,7 +15,8 @@ class History : public tsl::Gui {
     size_t selected=0,scrollRow=0;
     unsigned shown=showCount;
     u64 repeatAt=0,noticeEnd=0;
-    std::string notice,writer;
+    const char* notice="";
+    std::string writer;
     u64 nextWriterCheck=0;
     hist::CatalogRetry retry;
     bool writerBusy=false,dragBar=false;
@@ -39,27 +40,36 @@ class History : public tsl::Gui {
     }
     void reload(bool automatic=false) {
         if(!automatic) retry={};
-        const auto previous=selected<catalog.entries.size()?catalog.entries[selected].key:std::string{};
+        std::string previous;
+        if(selected<catalog.entries.size()) {
+            auto& key=catalog.entries[selected].key;
+            if(automatic) previous=key;
+            else previous=std::move(key);
+        }
         scrollStart=ms();
-        scan.reset();
+        scan.release();
+        // Only a retry can keep the old view on an incomplete directory read.
+        if(!automatic) catalog={};
         marks.clear(); painting=dragBar=false;
         // Observe the writer before scanning so a save finishing during the scan
         // is still visible as a transition on the next status check.
         bool busy=false;
         std::string current;
-        if(readWriter(current,busy)) { writer=current; writerBusy=busy; }
+        const bool known=readWriter(current,busy);
+        if(known) { writer=current; writerBusy=busy; }
+        const bool writing=known && !writer.empty();
         loadTime=ms();
         hist::Catalog fresh;
-        const bool ok=loadCatalog(fresh);
+        const bool ok=loadCatalog(fresh,writing,catalog);
         if(ok) fresh.exclude(writer);
         const bool partial=!ok || fresh.incomplete;
-        // A live file can stay locked until recording ends. The writer transition
-        // refreshes it without repeatedly scanning the SD card during capture.
-        const bool retryErrors=partial && (!ok || writer.empty() || fresh.entries.empty());
-        retry.schedule(ms(),fresh.entries.empty(),retryErrors);
+        // No saved rows is a normal result while writing. The writer transition
+        // refreshes the view even if a closed part was already visible on disk.
+        const bool empty=fresh.entries.empty();
+        retry.schedule(ms(),empty && !writing,partial && (!writing || !ok || empty));
         nextWriterCheck=ms()+750;
         if(automatic && partial && fresh.entries.size()<catalog.entries.size()) return;
-        readable=ok && (!fresh.incomplete || !fresh.entries.empty());
+        readable=ok;
         catalog=ok?std::move(fresh):hist::Catalog{};
         if(!previous.empty()) {
             const auto it=std::find_if(catalog.entries.begin(),catalog.entries.end(),
@@ -77,59 +87,68 @@ class History : public tsl::Gui {
     }
     void switchLine(bool right) {
         if(hold.phase!=Hold::Idle) return;
-        if(!omnirec::ini::saveHistory(right?showNames:!showNames,right?!rightTime:rightTime)) { alert(tr("Cannot save display mode")); return; }
+        // Viewing another column still works during a recording. Busy changes
+        // live only in this page and are never queued for a later save.
+        u32 rc=0;
+        if(!sendSettings(omnirec::ini::historyRequest(right,right?!rightTime:!showNames),rc) || (rc && rc!=1)) {
+            alert(tr("Cannot save display mode"));
+            return;
+        }
         if(right) rightTime=!rightTime; else showNames=!showNames;
         scrollStart=ms();
         scan.reset();
         noticeEnd=0;
     }
     void openSelected() {
-        scan.reset();
+        scan.release();
         if(hold.phase==Hold::Idle && selected<catalog.entries.size())
             tsl::changeTo<RecordDetails>(catalog.entries[selected],refreshCopies);
     }
     void prepareFlight() {
-        flights.clear();
+        scan.release();
+        flightCount=0;
         // Render visible targets plus the nearest marked row beyond each edge.
         // The deletion set stays independent of the animation.
-        if(!marks.count) { flights.push_back(selected); return; }
+        if(!marks.count) { flights[flightCount++]=selected; return; }
         const auto first=timeline.first();
         for(size_t i=first;i>0;--i) {
-            if(marks.marked(i-1)) { flights.push_back(i-1); break; }
+            if(marks.marked(i-1)) { flights[flightCount++]=i-1; break; }
         }
-        for(size_t i=first;i<catalog.entries.size();++i) {
+        for(size_t i=first;i<catalog.entries.size() && flightCount<flights.size();++i) {
             if(!marks.marked(i)) continue;
-            flights.push_back(i);
+            flights[flightCount++]=i;
             if(timeline.y(i)>=Timeline::Height) break;
         }
     }
     void confirm() {
-        scan.reset();
-        hist::Catalog fresh;
+        scan.release();
+        using Check=hist::DeleteCheck;
         auto fs=fsdevGetDeviceFileSystem("sdmc");
-        if(!fs || !loadCatalog(fresh)) { alert(tr("SD read error · Not deleted")); hold.cancel(ms()); return; }
-        // Both catalogs have the same order. Validate the entire batch before unlinking.
-        auto it=fresh.entries.begin();
+        // Release all validation scratch before any alert, reload or unlink.
+        const auto status=fs?verifyDeletion(catalog,marks,selected):Check::ReadError;
+        if(status==Check::Changed) {
+            hold={}; reload(); alert(tr("File changed · List refreshed")); return;
+        }
+        if(status!=Check::Valid) {
+            alert(status==Check::LowMemory?tr("Low memory · Not deleted"):tr("SD read error · Not deleted"));
+            hold.cancel(ms()); return;
+        }
+        // Recheck the live writer after scanning, before deleting even one part.
         bool duplicates=false;
         for(size_t i=0;i<catalog.entries.size();++i) {
             if(!marks.target(i,selected)) continue;
             const auto& entry=catalog.entries[i];
-            while(it!=fresh.entries.end() && it->key!=entry.key) ++it;
-            if(it==fresh.entries.end() || !hist::unchanged(entry,*it)) {
-                reload(); hold={}; alert(tr("File changed · List refreshed")); return;
-            }
             duplicates|=entry.duplicate;
-            if(const char* reason=deletionBlock(*it)) {
+            if(const char* reason=deletionBlock(entry)) {
                 alert(reason); hold.cancel(ms()); return;
             }
-            ++it;
         }
         size_t removed=0;
         for(size_t i=0;i<catalog.entries.size();++i) {
             if(!marks.target(i,selected)) continue;
             for(const auto& part:catalog.entries[i].parts) {
-                const std::string path=recordPath(part.name);
-                if(R_FAILED(fsFsDeleteFile(fs,path.c_str()))) {
+                char path[FS_MAX_PATH];
+                if(!fixedRecordPath(part.name,path) || R_FAILED(fsFsDeleteFile(fs,path))) {
                     hold={}; reload();
                     alert(removed?tr("Some parts were not deleted"):tr("Delete failed · File kept"));
                     return;
@@ -139,13 +158,12 @@ class History : public tsl::Gui {
         }
         // Compact once, retaining each survivor's original position across date groups.
         scrollStart=ms();
-        offsets.clear();
         size_t keep=0,focus=0;
         auto& rows=catalog.entries;
         for(size_t i=0;i<rows.size();++i) {
             if(marks.target(i,selected)) { catalog.bytes-=rows[i].bytes; continue; }
             if(i<selected) ++focus;
-            offsets.push_back(timeline.y(i));
+            rows[i].slide=std::clamp(timeline.y(i),-Row,Timeline::Height);
             if(i!=keep) rows[keep]=std::move(rows[i]);
             ++keep;
         }
@@ -154,9 +172,8 @@ class History : public tsl::Gui {
         marks.clear();
         timeline.build(rows);
         clamp();
-        for(size_t i=0;i<keep;++i)
-            offsets[i]=std::clamp(offsets[i],-Row,Timeline::Height)-timeline.y(i);
-        if(duplicates) { reload(); offsets.clear(); }
+        for(size_t i=0;i<keep;++i) rows[i].slide-=timeline.y(i);
+        if(duplicates) reload();
         hold.deleted(ms()); alert(tr("Recording deleted"),false);
     }
     struct Body : tsl::elm::Element {
@@ -251,7 +268,7 @@ class History : public tsl::Gui {
         if(notifying || !catalog.entries.empty()) {
             const bool active=moving && hold.phase!=Hold::Returning;
             const std::string index=catalog.entries.empty()?"":std::to_string(selected+1)+"/"+std::to_string(catalog.entries.size());
-            const char* hint=notifying?notice.c_str():!active?tr("Hold  to delete"):
+            const char* hint=notifying?notice:!active?tr("Hold  to delete"):
                 hold.phase==Hold::Ready?tr("Hold  + press  to delete"):tr("Release  to cancel");
             const bool error=notifying && noticeError;
             const int room=w-32-(error?10:0);
@@ -266,8 +283,9 @@ class History : public tsl::Gui {
         rect(0,115,w,1,ColorDescription);
         if(catalog.entries.empty()) {
             const bool loading=retry.due && retry.attempts<=2;
-            const bool error=!loading && !readable;
-            bounded(loading?tr("Reading…"):error?tr("Cannot read recording folder"):tr("No recordings yet"),
+            const bool error=!loading && (!readable || catalog.incomplete);
+            bounded(loading?tr("Reading…"):!readable?tr("Cannot read recording folder"):
+                    catalog.incomplete?tr("Unreadable"):tr("No recordings yet"),
                     15+(error?shake(now-loadTime):0),175,w-32,21,error?errorInk():ColorDescription);
         }
         if(timeline.limit) {
@@ -284,8 +302,7 @@ class History : public tsl::Gui {
         const auto pinned=timeline.pinned();
         for(size_t i=first;i<catalog.entries.size() && timeline.y(i)<Timeline::Height+Band;i++) {
             int top=Header+timeline.y(i);
-            if(burst && i<offsets.size())
-                top+=int(offsets[i]*(1-Hold::ease(float(now-hold.since)/430.f)));
+            if(burst) top+=int(catalog.entries[i].slide*(1-Hold::ease(float(now-hold.since)/430.f)));
             if(i!=pinned && timeline.header(i)) day(i,top-Band);
             if(moving && marks.target(i,selected)) continue;
             const auto& rec=catalog.entries[i];
@@ -324,11 +341,11 @@ class History : public tsl::Gui {
         inTimeline=false;
         if(!catalog.entries.empty()) day(pinned,Header);
         if(moving) r->enableScissoring(x,y,w,Header+Timeline::Height);
-        if(moving) for(size_t j=0;j<flights.size();++j) {
+        if(moving) for(size_t j=0;j<flightCount;++j) {
             const auto i=flights[j];
             const auto card=Hold::card(timeline.y(i),w,t);
             const int origin=Header+card.center;
-            const float fan=flights.size()>1?float(j)/(flights.size()-1)-.5f:0.f;
+            const float fan=flightCount>1?float(j)/(flightCount-1)-.5f:0.f;
             const int cx=int(w*.5f+(bin-w*.5f)*t-(94+160*fan)*t*(1-t));
             const int cy=int(origin+(46-origin)*t-132*t*(1-t));
             const int width=card.width,h=card.height;

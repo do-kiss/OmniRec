@@ -128,6 +128,16 @@ int main(int argc,char** argv) {
     assert(c.entries.size()==2 && c.bytes==7500001000ull);
     assert(c.entries[0].time()=="23:59:58" && c.entries[0].parts.size()==2);
     assert(c.entries[0].firstName()=="gameplay backup" && c.entries[0].parts[1].number==2);
+    Catalog old=c,partial,fresh;
+    const auto original=old.entries.data();
+    partial.add("one.mkv",2000,one.data(),one.size());
+    partial.incomplete=true;
+    partial.finish(&old);
+    assert(old.entries.size()==2 && old.entries.data()==original);
+    fresh.add("two.mkv",3000,two.data(),two.size());
+    fresh.finish(&old);
+    assert(old.entries.empty() && fresh.entries.data()==original && fresh.entries.size()==1);
+    assert(fresh.entries.front().firstName()=="two.mkv" && fresh.bytes==3000);
     Catalog dup;
     dup.add("copy1.mkv",4000,one.data(),one.size());
     dup.add("copy2.mkv",4000,one.data(),one.size());

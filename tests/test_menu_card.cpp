@@ -2,22 +2,23 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
+#include "../overlay/source/heap_buffer.hpp"
 // Check that no frame stays allocated between draws, including dismissal.
 static unsigned framesAllocated=0;
 static bool failAllocation=false;
-void *operator new[](size_t n,const std::nothrow_t&) noexcept {
-    if(failAllocation) return nullptr;
-    assert(n<=152*1024 && !framesAllocated);
-    ++framesAllocated;
-    return std::malloc(n);
-}
-void operator delete[](void* p) noexcept {
+static void releaseFrame(void* p) noexcept {
     assert(framesAllocated==1);
     --framesAllocated;
     std::free(p);
 }
-void operator delete[](void* p,size_t) noexcept { ::operator delete[](p); }
+namespace omnirec {
+template<class T> auto trackedBuffer(size_t n) {
+    assert(n*sizeof(T)<=152*1024 && !framesAllocated);
+    auto scratch=tryBuffer<T>(failAllocation?0:n);
+    if(scratch) ++framesAllocated;
+    return std::unique_ptr<T[],decltype(&releaseFrame)>(scratch.release(),releaseFrame);
+}
+}
 namespace tsl {
 struct Color {
     unsigned a,raw;
@@ -27,12 +28,22 @@ namespace gfx {
 struct Renderer {
     unsigned pixels=0;
     int minY=0,maxY=205,successTop=205;
-    bool icon=false,watch=false;
+    bool icon=false,watch=false,cancel=false;
     unsigned edges=0;
     unsigned center=0,bar=0;
     static Color a(Color c){return c;}
     void setPixelBlendSrc(int x,int y,Color c) {
         assert(x>=0 && x<420 && y>=minY && y<maxY && c.a<=15);
+        if(cancel) {
+            assert(x>=19 && x<37 && y>=58 && y<76 && c.a);
+            if(c.a<15) ++edges;
+            if(x==28 && y==67) center=c.a;
+            if((x==21 || x==34) && (y==60 || y==73)) bar+=c.a;
+            if(x==28) {
+                assert(y>=63 && y<=70);
+                if(y==63 || y==70) assert(c.a<15); // soft edge where the diagonals meet
+            }
+        }
         if(watch) {
             assert(x>=19 && x<37 && y>=57 && y<77 && c.a);
             if(c.a<15) ++edges;
@@ -50,8 +61,96 @@ struct Renderer {
 };
 }
 }
+#define tryBuffer trackedBuffer
 #include "../overlay/source/menu_card.hpp"
+#undef tryBuffer
+static void testPageStatus() {
+    using namespace menuCard;
+    PageStatus status;
+    for(unsigned scene:{0,4,5,6,7,8,10,11,12,13,14,15}) {
+        status.update(1|(12<<11),100);
+        assert(status.scene==1 && status.seconds==12);
+        status.update(scene|(5<<11),110);
+        assert(!status.scene && !status.seconds);
+    }
+    const unsigned preview=2|(((5<<16)|4000)<<11);
+    status.update(preview,500);
+    assert(!status.scene);
+    status.update(0x80000001u|(12<<11),1000);
+    status.update(preview,3000);
+    assert(status.scene==1 && status.seconds==14);
+    status.update(3|(14<<11),3140);
+    status.update(preview,4500);
+    assert(status.scene==3 && status.seconds==14);
+    status.update(1|(15<<11),7800);
+    assert(status.scene==1 && status.seconds==15);
+
+    PageMotion motion;
+    motion.update(0,1,100);
+    motion.update(1,1,120);
+    assert(!motion.live && !motion.pause);
+    motion.update(1,1,240);
+    assert(motion.live==120 && !motion.pause);
+    motion.update(1,1,360);
+    assert(motion.live==PauseMs && !motion.pause);
+    motion.update(3,1,400);
+    motion.update(3,1,500);
+    assert(motion.live==140 && motion.pause==100);
+    motion.update(1,1,500);
+    assert(motion.live==140 && motion.pause==100); // no jump on reversal
+    motion.update(1,1,600);
+    assert(motion.live==PauseMs && !motion.pause);
+    motion.update(3,2,610);
+    assert(!motion.live && motion.pause==PauseMs); // reopen paused
+    motion.update(0,2,650);
+    motion.update(0,2,770);
+    assert(!motion.live && motion.pause==120);
+    motion.update(0,2,890);
+    assert(!motion.live && !motion.pause);
+
+    PageLogo idle,dim,bright,repeat,paused,later;
+    motion.update(1,3,1000);
+    dim.prepare(motion,0);
+    bright.prepare(motion,1200);
+    repeat.prepare(motion,2400);
+    motion.update(3,4,1050);
+    paused.prepare(motion,0);
+    later.prepare(motion,1200);
+    for(unsigned y=0;y<52;++y) for(unsigned x=0;x<52;++x) {
+        assert(idle.pixel(x,y)==Icon[y][x]);
+        assert(dim.pixel(x,y)==repeat.pixel(x,y));
+        assert(paused.pixel(x,y)==later.pixel(x,y));
+        assert((paused.pixel(x,y)>>12)==(Icon[y][x]>>12));
+        if(x>=15 && x<37 && y>=15 && y<37) {
+            assert(dim.pixel(x,y)==Icon[y][x] && bright.pixel(x,y)==Icon[y][x]);
+            assert(paused.pixel(x,y)==paused.pixel(51-x,51-y));
+        }
+    }
+    assert(dim.pixel(9,26)!=bright.pixel(9,26) && bright.pixel(9,26)==0xf43f);
+    assert(paused.pixel(9,26)==PauseAmber && paused.pixel(26,26)==0xf211);
+    assert(paused.pixel(20,26)==PauseAmber && paused.pixel(31,26)==PauseAmber);
+    PageLogo transition;
+    for(int ms=0;ms<=PauseMs;++ms) {
+        motion.pause=ms;
+        motion.live=PauseMs-ms;
+        transition.prepare(motion,1200);
+        for(unsigned y=15;y<37;++y) for(unsigned x=15;x<37;++x) {
+            const auto p=transition.pixel(x,y);
+            assert((p>>12)==15 && p==transition.pixel(51-x,51-y));
+            if(!ms) assert(p==bright.pixel(x,y));
+            if(ms==PauseMs) assert(p==paused.pixel(x,y));
+        }
+        assert(transition.pixel(20,26)!=0xf211); // no blank mid-transition
+        if(ms==120) {
+            const auto colour=transition.pixel(20,26);
+            assert(colour!=0xf43f && colour!=PauseAmber);
+        }
+    }
+    assert(!framesAllocated);
+    puts("Subpage clock, preview, logo morph, reversal, reopen and save OK");
+}
 int main() {
+    testPageStatus();
     tsl::gfx::Renderer r;
     {
         using namespace menuCard;
@@ -75,6 +174,11 @@ int main() {
     }
     {
         using namespace menuCard;
+        tsl::gfx::Renderer cancel;
+        cancel.cancel=true;
+        drawCancel(&cancel,28,67,tsl::Color(0xf43f));
+        assert(!framesAllocated && cancel.center==15 && cancel.bar==4*15 && cancel.edges>16);
+        puts("Home cancel: 18x18 bounds, centred cross, four tips and antialiasing OK");
         tsl::gfx::Renderer watch;
         watch.watch=true;
         drawStopwatch(&watch,28,67,tsl::Color(PauseAmber));

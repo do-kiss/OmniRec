@@ -75,6 +75,15 @@ constexpr unsigned shown(unsigned limit,bool live,uint64_t elapsed) {
     return !live?limit:elapsed>=limit?0u:limit-unsigned(elapsed);
 }
 constexpr uint64_t request(unsigned seconds) { return (0xeeULL<<56)|(2ULL<<32)|seconds; }
+// Send the complete picker in one settings IPC, without changing the armed timer.
+constexpr unsigned PicksOption=0xed;
+constexpr uint64_t picksRequest(const QuickPicks& p) {
+    return (uint64_t(PicksOption)<<56)|(uint64_t(p.selected)<<48)|(uint64_t(p.custom[2])<<32)|
+           (uint64_t(p.custom[1])<<16)|p.custom[0];
+}
+constexpr QuickPicks unpackPicks(uint64_t v) {
+    return {{uint16_t(v),uint16_t(v>>16),uint16_t(v>>32)},uint8_t(v>>48)};
+}
 constexpr bool due(uint64_t startMs,uint64_t nowMs,unsigned seconds) {
     return seconds && startMs && nowMs>=startMs && nowMs-startMs>=seconds*1000ULL;
 }

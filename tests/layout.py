@@ -96,8 +96,12 @@ for f in sorted((root/'lang').glob('*.json')):
     for cmd in ('Hold  to start','Hold  to cancel','Hold  to stop'):
         test(348,16,d['Recording']+'  '+d[cmd],16)
     for state in ('Locked','Toggle'):
-        title=d['Controls   Auto-start']+' '+d[state]
-        test(348,16,title,16)
+        # The auto-start legend is fixed. Leave ±4 px for the A hint.
+        prefix=d['Controls   Auto-start']+''
+        hint=' '+d[state]
+        room=348-(8 if state=='Locked' else 0)
+        assert measure(prefix.encode(),16)+measure(hint.encode(),16)<=room, (code,state)
+        test(room,16,prefix+hint,16)
     def setting(key,value):
         # 372 px item, 66 px value slot padding, 16 px reclaimed by AutoRow.
         room=372-66+16-measure(value.encode(),20)
@@ -109,8 +113,7 @@ for f in sorted((root/'lang').glob('*.json')):
         test(room,23,d[key],20,value)
     for key in ('Settings','Visuals and haptics'):
         setting(key,'\uE14A')
-    for label,choices in [('Settings',['After recording']),
-                          ('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
+    for label,choices in [('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
                           ('Trigger mode',['Disabled','Press','Hold'])]:
         for v in choices: setting(label,d[v])
@@ -150,6 +153,8 @@ for f in sorted((root/'lang').glob('*.json')):
         test(302,23,label,18)
         for name in ('Start / Stop','Pause / Resume','Save replay'):
             test(322-measure(d[name].encode(),17),23,label,18)
+    # Cancel has no shortcut value, but keeps the same 28 px home icon inset.
+    test(372-62+16-28,23,d['Cancel countdown'],12)
     for value in taps:
         for name in ('Start recording','Stop and save','Record now'):
             test(372-38-28,23,d[name],20,value)
@@ -220,8 +225,14 @@ for f in sorted((root/'lang').glob('*.json')):
     setting('File format','.mp4')
     test(296,16,d['System action unavailable'],16)
     test(331,17,d['Wait for recording and saving to finish'],17)
-    for k in ('Recordings','Video details','File naming','Recording settings','Visuals and haptics','Shortcuts'):
+    for k in ('Recordings','Video details','File naming','Recording settings','Recording visibility','Visuals and haptics','Shortcuts'):
         test(181,26,d[k])
+    # The left byline ends 16 px before the divider. A live timer must fit
+    # even when a shortcut or a duplicate-file notice occupies the right side.
+    # The shake stays inside the 13 px left and 16 px right margins.
+    test(235-85-16,18,d['Stop recording first'],14)
+    for elapsed in ('00:00:00','88:58:58','291:16:15'):
+        test(235-85-16,18,elapsed,18)
     test(181,15,d['Duplicate part · Listed separately'])
     test(176,20,u['SYSTEM_RAM'])
     test(176,20,'999.9 MB '+u['FREE'])
@@ -258,12 +269,13 @@ for f in sorted((root/'lang').glob('*.json')):
         test(room,16,d[key],16)
     for k in ('On-screen cues','Controller feedback','Countdown feedback','Rumble','HOME light'):
         test(339,16,d[k],16)
-    for title in ('Countdown','Recording started','While recording','Save complete','Countdown cancelled','Recording failed'):
+    for title in ('Countdown','Recording started','While recording','Recording paused','While paused','Recording resumed','Save complete','Countdown cancelled','Recording failed'):
         test(181,26,d[title],20)
         for motor in ('','Short pulse','Long pulse','Double pulse','Triple pulse'):
-            if title=='While recording' and motor: continue
+            loop=title in ('While recording','While paused')
+            if loop and motor: continue
             lamps=['','Breathing','Heartbeat']
-            if title=='While recording': lamps+=['Steady','Slow blink']
+            if loop: lamps+=['Steady','Slow blink']
             else: lamps+=['One flash','Two flashes','Three flashes']
             if title=='Recording failed': lamps+=['Rapid flash']
             for lamp in lamps:
@@ -316,8 +328,8 @@ for f in sorted((root/'lang').glob('*.json')):
     for k in ('Countdown','Hold time'):
         for val in ('0.5','1','1.5','2','2.5','3','4','5'):
             test(280-measure(d['{n} s'].replace('{n}',val).encode(),16),16,d[k])
-    for k in ('Enable module','After recording'):
-        assert measure(d[k].encode(),20)<306,(code,k)
+    assert measure(d['Enable module'].encode(),20)<306,code
+    assert 'After recording' not in d
     assert check(measure,160,19,0,('長い名前é'*40).encode(),None,None)&2
 print(f'{count} layouts, {scaled} scaled, {limited} scrolling, all bounds OK')
 assert limited==14  # only the deliberately long filename in each language

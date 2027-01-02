@@ -264,7 +264,9 @@ class CaptureButton : private MappingOwnership {
                 pressed=true;
                 if(source) *source=pads.entries[i].handle.handle;
                 const auto &d=pads.entries[i].device;
-                if(hint) *hint=unsigned(d.deviceType)|(unsigned(d.npadInterfaceType)<<8);
+                // Preserve the player indicator across the multi-tap timeout.
+                if(hint) *hint=unsigned(d.deviceType)|(unsigned(d.npadInterfaceType)<<8)|
+                               (unsigned(pads.entries[i].state.indicator)<<16);
                 break;
             }
         return true;

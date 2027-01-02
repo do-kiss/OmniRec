@@ -184,17 +184,20 @@ namespace ams::mitm::applet {
                     const unsigned fired=input.sample(set,buttons,physical,taps,menu,now);
                     const bool down=input.holds[shortcut::Record].down;
                     const bool record=fired&(1u<<shortcut::Record);
-                    if(record) {
-                        const auto key=set.action[shortcut::Record].key;
-                        feedback::owner.store(key==Capture?feedback::Controller::captureSource(hint):
-                                              feedback::Controller::buttonsSource(masks[key]));
-                    }
+                    // Resolve only completed gestures, including a delayed Capture tap.
+                    auto source=[&](shortcut::Action action) {
+                        if(!feedback::needsSource.load(std::memory_order_relaxed)) return 0u;
+                        const auto key=set.action[action].key;
+                        return key==Capture?feedback::Controller::captureSource(hint):
+                                            feedback::Controller::buttonsSource(masks[key]);
+                    };
                     // Instant gestures must also register intent before completion,
                     // including when a second press cancels a countdown.
                     if((down || record) && !wasDown) shortcutInput(true,false);
-                    if(record) shortcutInput(true,true);
+                    if(record) shortcutInput(true,true,source(shortcut::Record));
                     if(!down && (wasDown || record)) shortcutInput(false,false);
-                    if(!record && !down && (fired&(1u<<shortcut::Pause))) pauseShortcutInput();
+                    if(!record && !down && (fired&(1u<<shortcut::Pause)))
+                        pauseShortcutInput(source(shortcut::Pause));
                     if(fired&(1u<<shortcut::Replay)) replayShortcutInput();
                     if (home.PressedEdge()) {
                         g_home_button_tick.store(armGetSystemTick(), std::memory_order_relaxed);

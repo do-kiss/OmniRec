@@ -19,12 +19,12 @@ static std::string recordingRange(const std::string& start,const std::string& en
 // catalog, per-part file handles and legacy reader once the card is ready.
 class LastRecording {
     struct Work {
-        std::unique_ptr<RecordingFiles<4>> files=std::make_unique<RecordingFiles<4>>();
+        omnirec::Object<RecordingFiles<4>> files=omnirec::tryObject<RecordingFiles<4>>();
         hist::Catalog catalog;
         hist::Recording entry;
         MediaScan media;
     };
-    std::unique_ptr<Work> work;
+    omnirec::Object<Work> work;
     bool checked=false,found=false,shown=false,cached=false;
     static bool playable(const hist::Part& p) {
         return !p.interrupted && (p.durationMs || !p.ended.empty());
@@ -71,7 +71,14 @@ public:
     }
     const char *update() {
         if(checked && (!shown || cached)) return nullptr;
-        if(!work) work=std::make_unique<Work>();
+        if(!work) {
+            work=omnirec::tryObject<Work>();
+            if(!work || !work->files || work->files->lowMemory()) {
+                const bool requested=shown;
+                unavailable(true);
+                return requested?tr("Low memory"):nullptr;
+            }
+        }
         auto& w=*work;
         if(w.files) {
             const auto until=armGetSystemTick()+armNsToTicks(1500000);

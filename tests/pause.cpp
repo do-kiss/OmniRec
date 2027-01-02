@@ -101,7 +101,20 @@ int main(int argc,char** argv) {
     os::SignalEvent(&commandWake);
     waitForCommand();
     assert(now==initial+220000 && !commandWake.signalled);
-    pauseControl(7);
+    namespace fb=omnirec::feedback;
+    fb::profile.scenes[fb::Pause]={fb::Double,70,fb::Twice};
+    fb::profile.scenes[fb::Paused]={fb::Silent,70,fb::Breathe};
+    fb::profile.scenes[fb::Resume]={fb::Short,70,fb::Single};
+    fb::profile.scenes[fb::Running]={fb::Silent,70,fb::Solid};
+    auto expect=[&](unsigned slot,unsigned scene,unsigned loop) {
+        const auto packet=fb::event.exchange(0);
+        assert((packet>>60)==slot && fb::owner==slot && fb::activeLoop==loop);
+        assert((packet&0xfffffff)==fb::profile.scenes[scene].pack());
+        assert(((packet>>32)&0xfffffff)==fb::profile.scenes[loop].pack());
+    };
+    fb::owner=4;
+    pauseControl(7,9);
+    assert(fb::owner==4 && !fb::event);
     assert(!suspended && !limitReached(60,nowMs()+90000)); // no file yet
     for(unsigned segment=0;segment<=100;segment++) {
         const auto t=now;
@@ -109,6 +122,7 @@ int main(int argc,char** argv) {
             sound(0xfe);
             picture(1); // a late P frame cannot open the splice
             assert(rec.waiting && frozenMs && rec.metrics.frames==segment*12);
+            assert(!fb::event && fb::activeLoop==fb::Count);
             assert(!limitReached(60,nowMs()+90000));
         }
         for(unsigned i=0;i<12;i++) {
@@ -116,7 +130,8 @@ int main(int argc,char** argv) {
             if(i) sound(segment+1,segment && i==1?960:0);
             picture(i);
             assert(!rec.waiting && !frozenMs && rec.opened && rec.partIndex==1);
-            assert(omnirec::feedback::recording);
+            if(!i) expect(segment?1:4,segment?fb::Resume:fb::Start,fb::Running);
+            else assert(!fb::event);
             assert(!limitReached(60,nowMs()) && !limitReached(0,nowMs()+600000));
             if(!i) {
                 const auto left=60000-segment*12000/rec.rate;
@@ -128,10 +143,12 @@ int main(int argc,char** argv) {
         // the encoder still owns its source and borrowed storage ring.
         const nxrec::Header h{0x52544653,2,8,48000,2,0,4,0,0};
         assert(NetSendBuffer(&h,sizeof h,0));
-        pauseControl(7);
-        pauseControl(7);
+        pauseControl(7,9);
+        expect(9,fb::Pause,fb::Paused);
+        pauseControl(7,1);
+        assert(fb::owner==9 && !fb::event);
         assert(!NetClientPresent() && !GameAudioSession() && active && suspended);
-        assert(!omnirec::feedback::recording && !NetSendBuffer("abcd",4,now));
+        assert(fb::activeLoop==fb::Paused && !NetSendBuffer("abcd",4,now));
         const auto ms=(segment+1)*12000/rec.rate;
         assert(frozenMs==ms && rec.sink.syncs==segment+1);
         now+=segment%2?30000000:120000;
@@ -143,17 +160,21 @@ int main(int argc,char** argv) {
             // Normal resume after teardown does not need a second command wake.
             RecordingStreamEnded();
             assert(!g_tx_net && !commandWake.signalled);
-            pauseControl(8);
+            pauseControl(8,1);
         } else {
             // A fast resume must wait for teardown, then wake immediately.
-            pauseControl(8);
+            pauseControl(8,1);
+            pauseControl(8,9);
             assert(suspended && resumeQueued && !NetClientPresent() && !resumeWake.signalled);
             RecordingStreamEnded();
             assert(!g_tx_net && commandWake.signalled);
             waitForCommand();
             assert(!commandWake.signalled);
-            pauseControl(0);
+            pauseControl(0,0);
         }
+        const auto clear=fb::event.exchange(0);
+        assert((clear>>60)==1 && fb::owner==1 && !fb::Effect::unpack(clear).enabled());
+        assert(!fb::Effect::unpack(clear>>32).enabled());
         assert(!suspended && !resumeQueued && NetClientPresent() && g_viewer_key_request.exchange(false));
         assert(resumeWake.signalled);
         // Sometimes the producer is already running and misses the wait. The

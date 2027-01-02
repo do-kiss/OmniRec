@@ -4,7 +4,7 @@ static const char* shortcutTitle(unsigned i) {
     return tr(names[i]);
 }
 static const char* shortcutError(u32 rc) {
-    return tr(rc==1?"Stop recording first":rc==4?"Shortcut already in use":
+    return tr(rc==4?"Shortcut already in use":
               rc==5?"System action unavailable":"Settings not saved");
 }
 
@@ -65,7 +65,7 @@ class SwapShortcuts : public tsl::Gui {
             const auto button=layout::fit(r,(i?"":"")+ult::GAP_2+tr(i?"Swap":"Cancel"),Width/2-32,20);
             label(button,cx-button.width/2,(Footer+Bottom)/2,i?text:tone(.84f));
         }
-        drawPageSave(r);
+        drawPageAnimation(r);
         submitMenu(r);
     }
     struct Panel : tsl::elm::Element {
@@ -252,7 +252,7 @@ class EditShortcut : public tsl::Gui {
             u32 rc=0;
             if(!sendSettings(hot::request(next),rc) || rc) {
                 refresh();
-                warn(shortcutError(rc));
+                if(!warnIfRecording(rc)) warn(shortcutError(rc));
                 return;
             }
             set=next;
@@ -386,7 +386,7 @@ class Shortcuts : public tsl::Gui {
             u32 rc=0;
             if(!sendSettings(omnirec::tapGapRequest(config,step),rc) || rc) {
                 interval->setValueAndIndex(gap);
-                capture->error(shortcutError(rc));
+                if(!warnIfRecording(rc)) capture->error(shortcutError(rc));
             } else {
                 gap=step;
                 capture->setText(captureHeading());

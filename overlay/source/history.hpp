@@ -3,11 +3,12 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "timestamps.hpp"
 
 namespace omnirec::history {
-inline bool safeName(const std::string& s) {
+inline bool safeName(std::string_view s) {
     return !s.empty() && s!="." && s!=".." && s.find_first_of("/\\:")==std::string::npos &&
            s.find('\0')==std::string::npos;
 }
@@ -25,6 +26,8 @@ struct Recording {
     std::vector<Part> parts;
     std::string started,ended,length;
     bool duplicate=false;
+    // Reuse each survivor's slot for the slide instead of growing a second list.
+    int slide=0;
     bool interrupted() const { return !parts.empty() && parts.back().interrupted; }
     const std::string& firstName() const { return parts.front().name; }
     std::string day() const { return started.empty()?"Unknown":started.substr(0,10); }
@@ -89,7 +92,14 @@ struct Catalog {
             return true;
         }),entries.end());
     }
-    void finish() {
+    void finish(Catalog *previous=nullptr) {
+        // On a successful retry, release the old strings and reuse the row
+        // storage before building any new rows. An incomplete retry may still
+        // need the original list if it found fewer recordings.
+        if(previous && !incomplete) {
+            previous->entries.clear();
+            entries.swap(previous->entries);
+        }
         std::sort(files.begin(),files.end(),[](const Part& a,const Part& b) {
             if(a.group!=b.group) return a.group<b.group;
             return a.number!=b.number?a.number<b.number:a.name<b.name;
@@ -109,6 +119,7 @@ struct Catalog {
                 rec.key=files[i].group;
                 if(duplicate) rec.key+="/"+files[i].name;
                 rec.started=files[i].started;
+                if(!duplicate && end-i>1) rec.parts.reserve(end-i);
                 do {
                     rec.bytes+=files[i].bytes;
                     rec.parts.push_back(std::move(files[i++]));
@@ -126,6 +137,8 @@ struct Catalog {
 // until the next date reaches the top, regardless of the selected row.
 struct Timeline {
     static constexpr int Band=34, Row=81, Height=416;
+    // Partially visible first and last rows, plus one target beyond either edge.
+    static constexpr size_t MaxFlights=(Height-Band+Row-1)/Row+1+2;
     std::vector<int> top;
     std::vector<size_t> groups;
     int scroll=0,limit=0;

@@ -53,7 +53,7 @@ class NamingMenu : public tsl::Gui {
         u32 rc=0;
         if(!sendSettings(raw,rc) || rc) {
             refresh();
-            hint->error(rc==1?tr("Stop recording first"):tr("Could not save. Try again"));
+            settingsError(hint,rc,"Could not save. Try again");
             return;
         }
         config=raw; refresh();

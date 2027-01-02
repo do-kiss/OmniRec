@@ -59,7 +59,7 @@ int main() {
         assert(!player.pending() && !d.on && !d.kind);
         assert(d.stops==pulses(motor) && d.stops==d.pulses && d.lights==bool(light));
     }
-    assert(valid==660*15*speeds);
+    assert(valid==965*15*speeds);
     Effect cue{Short,80,Breathe,1,8,0,EachSecond};
     for(unsigned seconds=0;seconds<=5;++seconds) for(auto cadence:{Once,EachSecond}) {
         Timeline<Device> t;
@@ -153,5 +153,5 @@ int main() {
     p.play({Short,75,Single,1},{},50001);
     assert(!d.on && d.kind==Single);
     p.stop(50002);
-    puts("Controller: 49500 scene/effect/brightness/speed combinations, IPC, combined preview, transition, renewal, interruption and busy motor OK");
+    puts("Controller: 72375 scene/effect/brightness/speed combinations, IPC, combined preview, transition, renewal, interruption and busy motor OK");
 }

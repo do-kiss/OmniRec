@@ -2,7 +2,8 @@
 #include <cstdint>
 
 namespace omnirec::feedback {
-enum Scene : unsigned { Start, Running, Saved, Cancel, Failed, Countdown, Count };
+enum Scene : unsigned { Start, Running, Saved, Cancel, Failed, Countdown, Pause, Paused, Resume, Count };
+constexpr bool isLoop(unsigned scene) { return scene==Running || scene==Paused; }
 enum Cadence : uint8_t { Normal, Once, EachSecond };
 enum Motor : uint8_t { Silent, Short, Long, Double, Triple };
 enum Light : uint8_t { Dark, Single, Twice, Thrice, Breathe, Heart, Rapid, Solid, Slow };
@@ -17,7 +18,7 @@ struct Effect {
         if(scene>=Count || motor>Triple || strength<1 || strength>100 || repeats<1 || repeats>5) return false;
         if(scene==Countdown) return (cadence==Once || cadence==EachSecond) && repeats==1 && light<=Heart;
         if(cadence!=Normal) return false;
-        if(scene==Running) return !motor && repeats==1 &&
+        if(isLoop(scene)) return !motor && repeats==1 &&
             (light==Dark || light==Solid || light==Breathe || light==Slow || light==Heart);
         return light<=Heart || (scene==Failed && light==Rapid);
     }
@@ -30,10 +31,10 @@ struct Effect {
     }
 };
 struct Profile {
-    // Initialize the last effect in full. On devkitA64 16.1, assigning its
+    // Initialize the countdown in place. On devkitA64 16.1, assigning its
     // cadence after implicit array initialization lost the other defaults.
-    static_assert(Countdown==5 && Count==6);
-    Effect scenes[Count]{{},{},{},{},{},Effect{.cadence=Once}};
+    static_assert(Countdown==5 && Count==9);
+    Effect scenes[Count]{{},{},{},{},{},Effect{.cadence=Once},{},{},{}};
 };
 constexpr uint64_t ProbeLight=0xe400000000000000ull;
 // Use distinct replies so an older core's generic IPC error is never a rejection.

@@ -70,9 +70,9 @@ struct Controller {
         return found;
     }
     static unsigned captureSource(unsigned hint) {
-        const unsigned type=hint&255;
-        if((hint>>8)==HidNpadInterfaceType_Rail ||
-           (type==HidDeviceType_DebugPad && (hint>>8)==HidNpadInterfaceType_Unknown4)) return 9;
+        const unsigned type=hint&255,connection=(hint>>8)&255;
+        if(connection==HidNpadInterfaceType_Rail ||
+           (type==HidDeviceType_DebugPad && connection==HidNpadInterfaceType_Unknown4)) return 9;
         unsigned match=0;
         if(type==HidDeviceType_FullKey3 || type==HidDeviceType_FullKey6 ||
            type==HidDeviceType_FullKey13 || type==HidDeviceType_FullKey15)
@@ -80,8 +80,21 @@ struct Controller {
         else if(type==HidDeviceType_JoyLeft2 || type==HidDeviceType_JoyLeft4)
             match=HidNpadStyleTag_NpadJoyLeft|HidNpadStyleTag_NpadJoyDual;
         if(match) {
-            unsigned found=0;
+            unsigned candidates=0,found=0;
             for(unsigned s=1;s<=8;s++) if(style(s)&match) {
+                candidates|=1u<<s;
+                found=s;
+            }
+            if(!(candidates&(candidates-1))) return found;
+            // Only a completed Capture gesture with multiple matching pads
+            // needs HID queries. Never guess from connection order.
+            const auto indicator=hint>>16;
+            if(!indicator) return 0;
+            found=0;
+            for(unsigned s=1;s<=8;s++) if(candidates&(1u<<s)) {
+                uint8_t pattern=0;
+                if(hidGetPlayerLedPattern(id(s),&pattern) || !pattern) return 0;
+                if(pattern!=indicator) continue;
                 if(found) return 0;
                 found=s;
             }

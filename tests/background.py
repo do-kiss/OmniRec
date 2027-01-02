@@ -18,6 +18,9 @@ switch+=code[code.index('uint32_t configure('):code.index('uint32_t liveSettings
 service=(src/'service.hpp').read_text().split('class ViManagerRootMitm :')[1]
 gate=service[service.index('static bool ShouldMitm'):service.index('public:',service.index('static bool ShouldMitm'))]
 main=(overlay/'main.cpp').read_text()
+send=main[main.index('static bool sendSettings('):main.index('#include "history_ui.hpp"')]
+history=(overlay/'history_ui.hpp').read_text()
+line=history[history.index('    void switchLine('):history.index('    void openSelected(')]
 launch=main[main.index('void switchBackground('):main.index('omnirec::Info info{};',main.index('void switchBackground('))]
 assert 'LAUNCH_FLAG' not in launch and 'flipBoot' not in launch
 with tempfile.TemporaryDirectory() as td:
@@ -111,9 +114,33 @@ std::atomic<bool> g_ui_vi_mitm{false},g_ovl_vi_mitm{true};
 bool g_ui_stream_armed=false;
 bool TrackLoaderDisplay(){return trackLoaderDisplay();}
 '''+gate+'''
+bool server=true,absent=false,reachable=true,transport=true;
+bool serviceIsActive(bool *s){return *s;}
+bool coreAbsent(){return absent;}
+bool connectServer(){return server=reachable;}
+void serviceClose(bool *s){*s=false;}
+#define R_SUCCEEDED(n) ((n)==0)
+int serviceDispatchInOut(bool*,unsigned cmd,u64 request,u32& rc) {
+    assert(cmd==21);
+    if(!transport) return 1;
+    rc=configure(request);
+    return 0;
+}
+'''+send+'''
+struct History {
+    struct Hold { enum Phase { Idle } phase=Idle; } hold;
+    struct Scan { void reset(){} } scan;
+    bool showNames=true,rightTime=false,error=false;
+    unsigned scrollStart=0,noticeEnd=0;
+    unsigned ms(){return nowMs();}
+    const char* tr(const char* key){return key;}
+    void alert(const char*){error=true;}
+'''+line+'''
+};
 int main(){
     using namespace omnirec;
     namespace fs=std::filesystem;
+    fs::create_directory("sdmc:");
     sm::MitmProcessInfo loader{{TeslaProgramId},{},1},game{{0x0100000000010000ull},{},2};
     assert(!openingDisplay() && !ShouldMitm(loader) && ShouldMitm(game));
     pending=true; assert(ShouldMitm(loader)); pending=false;
@@ -153,9 +180,59 @@ int main(){
     assert(held.active==1 && held.busy && paused(held) && held.status[0]=='P');
     assert(configure(Default)==1 && setBackground(0)==1);
     active=suspended=false; rec.opened=rec.waiting=false;
+    // Settings stay browsable. Enforce the lock at the write boundary, including
+    // when a shortcut starts a recording with a settings page already open.
+    constexpr timer::QuickPicks picks{{117,118,119},7};
+    History page;
+    for(unsigned phase=0;phase<6;phase++) {
+        pending=phase==0;
+        active=phase==1 || phase==2;
+        suspended=phase==2;
+        g_tx_net=phase==3;
+        menuCommand=phase==4?1:0;
+        stopUntil=phase==5?101:0;
+        finishScene=phase==5?5:0;
+        const auto before=snapshot();
+        const auto keys=shortcutBits.load();
+        assert(configure(formatRequest(before.config,true))==1);
+        assert(configure(updateRequest(before.config^8,50))==1);
+        assert(configure(layerRequest(before.config,VideoLayer::Menu,false))==1);
+        assert(configure(shortcut::request({}))==1);
+        assert(configure(feedback::request(feedback::Pause,{feedback::Double,70,feedback::Twice}))==1);
+        assert(configure(ini::LogOn)==1 && !logging && !writing);
+        assert(configure(timer::request(60))==1 && configure(timer::picksRequest(picks))==1);
+        assert(configure(ini::historyRequest(false,false))==1 && configure(ini::historyRequest(true,true))==1);
+        assert(configure(ini::BootOn)==1 && configure(ini::BootOff)==1);
+        page.switchLine(false);
+        assert(!page.error && page.showNames==bool(phase%2));
+        assert(!fs::exists(ini::file) && !fs::exists(ini::backup) && !fs::exists(ini::temp));
+        const auto after=snapshot();
+        assert(after.config==before.config && after.videoFlags==before.videoFlags &&
+               after.countdownAlpha==before.countdownAlpha && keys==shortcutBits &&
+               !feedback::profile.scenes[feedback::Pause].enabled());
+    }
+    active=pending=suspended=g_tx_net=false;
+    menuCommand=stopUntil=finishScene=0;
+    // A failed dispatch never turns into an unguarded local write, even
+    // if the server process vanishes while the request is in flight.
+    u32 rc=0;
+    transport=false; absent=true;
+    assert(!sendSettings(ini::LogOn,rc) && !server && !fs::exists(ini::file));
+    absent=reachable=false; transport=true;
+    assert(!sendSettings(ini::LogOn,rc) && !server && !fs::exists(ini::file));
+    reachable=true; active=true;
+    assert(sendSettings(ini::LogOn,rc) && server && rc==1 && !fs::exists(ini::file));
+    page.switchLine(false);
+    assert(!page.error && !page.showNames);
+    active=false;
+    assert(!configure(timer::picksRequest(picks)) && !timerSeconds);
+    page.switchLine(true);
+    assert(!page.error && page.rightTime);
+    ini::Config config{};
+    assert(ini::readConfig<RecordingFile>(config) && config.timerPicks==picks && config.rightTime && config.showNames);
     assert(!configure(shortcut::request({})));
     static_assert(std::string_view(LAUNCH_DIR)=="sdmc:/atmosphere/contents/420000000524543B/flags");
-    assert(flipBoot()==BootState::Error && background);
+    assert(configure(ini::BootOn)==3 && background);
     fs::create_directories(fs::path(LAUNCH_DIR).parent_path());
     assert(bootState()==BootState::Off);
     feedback::event.store(0);
@@ -171,7 +248,11 @@ int main(){
     assert(!configure(feedback::EndPreview) && !feedback::previewing);
     const feedback::Effect light{0,50,feedback::Breathe,1};
     assert(!configure(feedback::request(feedback::Running,light)));
-    assert(feedback::profile.scenes[feedback::Running].pack()==light.pack());
+    assert(feedback::profile.scenes[feedback::Running].pack()==light.pack() && feedback::needsSource);
+    assert(!configure(feedback::request(feedback::Running,{})) && !feedback::needsSource);
+    assert(!configure(feedback::request(feedback::Paused,light)) && feedback::needsSource);
+    assert(configure(feedback::request(feedback::Paused,{feedback::Short,70,feedback::Solid}))==2);
+    assert(!configure(feedback::request(feedback::Running,light)));
     assert(configure(feedback::request(feedback::Running,{1,30,0,1}))==2);
     active=true;
     assert(configure(feedback::ProbeLight|1)==feedback::ProbeDeferred);
@@ -226,21 +307,22 @@ int main(){
     for(auto busy:{&active,&pending,&g_tx_net}){
         *busy=true;
         assert(setBackground(0)==1 && background && snapshot().enabled && snapshot().busy);
-        assert(flipBoot()==BootState::On && background && *busy);
-        assert(flipBoot()==BootState::Off && background && *busy);
+        assert(configure(ini::BootOn)==1 && bootState()==BootState::Off && background && *busy);
         *busy=false;
     }
     stopUntil=101;
     assert(setBackground(0)==1 && background && snapshot().enabled && snapshot().busy);
-    assert(flipBoot()==BootState::On && background);
+    assert(!configure(ini::BootOn) && bootState()==BootState::On && background);
     stopUntil=100;
     assert(!setBackground(0) && ams::drain::closed && !background && !keyRequest && bootState()==BootState::On);
-    assert(flipBoot()==BootState::Off && !background);
+    server=false; absent=true;
+    assert(sendSettings(ini::BootOff,rc) && !rc && bootState()==BootState::Off && !background);
+    server=true; absent=false;
     ams::drain::committed=true;
     assert(setBackground(1)==2 && !background);
     ams::drain::committed=false;
     assert(!setBackground(1) && !ams::drain::closed && background && bootState()==BootState::Off);
-    assert(flipBoot()==BootState::On && background);
+    assert(!configure(ini::BootOn) && bootState()==BootState::On && background);
     assert(!setBackground(0));
     const auto cap=withMode(Default,Capture);
     assert(!setBackground(1) && shortcutConfig().tapMask()==3 && captureButton.stops>=2);
@@ -278,9 +360,9 @@ int main(){
     assert(!configure(timer::request(14400)) && snapshot().stopSeconds==14400);
     assert(configure(timer::request(14401))==2 && snapshot().stopSeconds==14400);
     assert(!configure(timer::request(0)) && !snapshot().stopSeconds);
-    assert(flipBoot()==BootState::Off && background);
+    assert(!configure(ini::BootOff) && bootState()==BootState::Off && background);
     fs::create_directory(LAUNCH_FLAG);
-    assert(flipBoot()==BootState::Error && fs::is_directory(LAUNCH_FLAG));
+    assert(configure(ini::BootOff)==3 && fs::is_directory(LAUNCH_FLAG));
 }
 ''')
     subprocess.run(['c++','-std=c++20','-I',root/'common','-I',src,'-I',overlay,test,'-o',Path(td)/'check'],check=True)

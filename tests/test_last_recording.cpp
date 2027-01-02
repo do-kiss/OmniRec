@@ -8,6 +8,9 @@ using u64=uint64_t;
 using s64=int64_t;
 namespace hist=omnirec::history;
 constexpr auto recordDir=".";
+constexpr size_t FS_MAX_PATH=0x301;
+#define R_VALUE(x) (x)
+#define MAKERESULT(m,d) ((m)|((d)<<9))
 constexpr int FsDirOpenMode_ReadFiles=0,FsOpenMode_Read=0,FsReadOption_None=0;
 constexpr bool chinese=true;
 const char* tr(const char* k) {return k;}

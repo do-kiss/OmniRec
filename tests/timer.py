@@ -23,14 +23,7 @@ using omnirec::timer::QuickPicks;
 QuickPicks disk{};
 unsigned pickWrites=0;
 bool writable=true;
-namespace omnirec::ini {
-bool saveTimerPicks(const QuickPicks& prefs) {
-    if(!writable) return false;
-    disk=prefs;
-    ++pickWrites;
-    return true;
-}
-}
+u32 packet=0,requests=0;
 constexpr u64 HidNpadButton_A=1,HidNpadButton_B=2,HidNpadButton_X=4,HidNpadButton_Y=8;
 constexpr u64 KEY_LEFT=16,KEY_RIGHT=32,KEY_UP=64,KEY_DOWN=128;
 struct HidTouchState{};
@@ -45,9 +38,17 @@ namespace tsl {
 }
 namespace ult {std::atomic<bool> simulatedNextPage{},isHidden{};}
 const char* tr(const char* key){return key;}
+'''+section('struct RecordingLockNotice','static constexpr int BylineWidth',home)+r'''
 void triggerSettingsFeedback(){}
 bool sendSettings(u64 request,u32& rc) {
+    ++requests;
     if(busy) {rc=1;return true;}
+    if((request>>56)==omnirec::timer::PicksOption) {
+        if(!writable) return false;
+        disk=omnirec::timer::unpackPicks(request);
+        ++pickWrites;
+        return true;
+    }
     omnirec::Preferences p{};
     assert(omnirec::applyUpdate(p,request));
     saved=p.stopSeconds;
@@ -78,7 +79,7 @@ struct Home {
 };
 struct Page {
 '''+section('    using Picks','    static std::string digits')+section('    struct ChipRect','    void draw(Renderer* r,int x')+section('    bool touch(','    struct Body')+section('    ~TimerPage()', '    tsl::elm::Element* createUI()').replace('~TimerPage','~Page').replace(' override','')+section('    bool handleInput(','\n};').replace(' override','')+r'''
-    explicit Page(Picks initial={}):picker(initial),stored(initial),changed([](unsigned value){assert(saved==value);}){}
+    explicit Page(Picks initial={},unsigned seconds=0):picker(initial),stored(initial),limit(seconds),changed([](unsigned value){assert(saved==value);}){syncMode();}
     void tap(int x,int y) {
         touch(tsl::elm::TouchEvent::Touch,x,y,378);
         touch(tsl::elm::TouchEvent::Release,x,y,378);
@@ -92,11 +93,11 @@ int main() {
     m.syncTimer();
     assert(row.title=="Stop timer" && row.value=="00:03:00" && !row.isLocked);
     m.info.active=2; m.syncTimer();
-    assert(row.isLocked && row.value=="00:03:00" && row.color==menuCard::PauseAmber);
+    assert(!row.isLocked && row.value=="00:03:00" && row.color==menuCard::PauseAmber);
     m.info.active=1; m.syncTimer();
     assert(row.title=="Stop timer"); // waiting for the first frame
     m.info.height=720; m.info.seconds=31; m.syncTimer();
-    assert(row.title=="Timer left" && row.value=="00:02:29" && row.color==menuCard::PauseAmber);
+    assert(!row.isLocked && row.title=="Timer left" && row.value=="00:02:29" && row.color==menuCard::PauseAmber);
     const auto updates=row.changes;
     for(int i=0;i<120;++i) m.syncTimer(); // paused, identical elapsed clock
     assert(row.changes==updates);
@@ -159,8 +160,11 @@ int main() {
     assert(zero.picker.picks.custom[0]==60);
     assert(zero.error && !writes && back==1);
     zero.key(KEY_RIGHT); zero.key(KEY_UP); assert(!zero.error);
-    busy=true; zero.key(HidNpadButton_A); assert(zero.error && back==1 && !writes);
-    busy=false; zero.key(HidNpadButton_A); assert(writes==1 && saved==1 && back==2);
+    busy=true; zero.key(HidNpadButton_A);
+    assert(!zero.error && recordingLock.pressed==now && back==1 && !writes);
+    assert(!zero.picker.saveAfter && zero.readOnly);
+    busy=false; zero.update(); zero.key(KEY_DOWN); zero.key(KEY_RIGHT); zero.key(KEY_UP);
+    zero.key(HidNpadButton_A); assert(writes==1 && saved==1 && back==2);
     using T=tsl::elm::TouchEvent;
     Page touch;
     touch.tap(345,380);
@@ -233,6 +237,39 @@ int main() {
     assert(retry.error && disk.custom[2]==420 && saved==960);
     writable=true; retry.key(HidNpadButton_A);
     assert(disk.custom[2]==480 && saved==480);
+    const auto before=requests;
+    for(auto scene:{1,3,4,5,11,15}) {
+        packet=scene;
+        Page locked(disk,171);
+        assert(locked.readOnly && locked.picker.seconds()==171 && locked.picker.picks.selected==QuickPicks::None);
+        for(auto key:{KEY_UP,KEY_DOWN,HidNpadButton_X,HidNpadButton_A,HidNpadButton_Y}) {
+            ++now; locked.key(key,key);
+            if(scene!=5) assert(recordingLock.pressed==now);
+        }
+        locked.key(KEY_RIGHT); assert(locked.picker.column==2);
+        locked.tap(345,380); locked.tap(60,448); locked.tap(310,155);
+        locked.touch(T::Touch,180,222,378); locked.touch(T::Hold,180,270,378);
+        locked.touch(T::Release,180,270,378);
+        ult::simulatedNextPage=true; locked.key(0);
+        assert(!locked.picker.saveAfter && locked.picker.seconds()==171);
+        const auto previous=back;
+        locked.key(HidNpadButton_B); assert(back==previous+1);
+        Page off(disk); assert(!off.picker.seconds());
+    }
+    packet=0;
+    Page race(disk,480);
+    race.key(KEY_UP,KEY_UP);
+    assert(race.picker.saveAfter);
+    packet=1; now+=500;
+    ult::isHidden=true; race.update(); ult::isHidden=false;
+    assert(race.readOnly && !race.picker.saveAfter && !race.picker.held && race.picker.seconds()==480);
+    packet=3; race.key(0,KEY_UP);
+    packet=6; race.update(); race.key(0,KEY_UP);
+    assert(!race.readOnly && !race.picker.saveAfter && race.picker.seconds()==480);
+    { Page pending(disk); pending.key(KEY_UP); packet=1; }
+    assert(requests==before);
+    packet=0; race.key(KEY_UP); race.key(HidNpadButton_A);
+    assert(saved==540 && disk.custom[2]==540);
 }
 '''
 with tempfile.TemporaryDirectory() as work:

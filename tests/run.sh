@@ -29,6 +29,7 @@ fi
 "$py" offline_delete.py
 "$py" drain.py
 "$py" controller.py
+"$py" menu_memory.py
 "$py" menu_plane.py
 card=$(mktemp -d)
 trap 'rm -f "$card/test_menu_card" "$card/test_hud"; rmdir "$card"' EXIT

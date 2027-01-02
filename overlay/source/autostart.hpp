@@ -13,17 +13,13 @@ inline BootState bootState() {
     if(stat(LAUNCH_FLAG,&st)==0) return S_ISREG(st.st_mode)?BootState::On:BootState::Error;
     return errno==ENOENT?BootState::Off:BootState::Error;
 }
-inline BootState flipBoot() {
+inline bool setBoot(bool enabled) {
     const auto before=bootState();
-    if(before==BootState::Error) return before;
-    if(before==BootState::On) {
-        if(unlink(LAUNCH_FLAG)) return BootState::Error;
-    } else {
-        if(mkdir(LAUNCH_DIR,0777) && errno!=EEXIST) return BootState::Error;
-        const int file=open(LAUNCH_FLAG,O_CREAT|O_EXCL|O_WRONLY,0666);
-        if(file<0 || close(file)) return BootState::Error;
-    }
-    const auto after=bootState();
-    return after==before?BootState::Error:after;
+    if(before==BootState::Error) return false;
+    if((before==BootState::On)==enabled) return true;
+    if(!enabled) return unlink(LAUNCH_FLAG)==0;
+    if(mkdir(LAUNCH_DIR,0777) && errno!=EEXIST) return false;
+    const int file=open(LAUNCH_FLAG,O_CREAT|O_EXCL|O_WRONLY,0666);
+    return file>=0 && close(file)==0;
 }
 }

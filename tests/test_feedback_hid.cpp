@@ -47,6 +47,14 @@ int hidsysIsFirmwareUpdateNeededForNotification(HidsysUniquePadId,bool *out){
     *out=needsUpdate;return probeFails;
 }
 int hidGetNpadStyleSet(int id){return styles[id];}
+static unsigned playerQueries=0;
+static uint8_t indicators[8]={1,0,0,0,0,0,0,9};
+int hidGetPlayerLedPattern(int id,uint8_t *p) {
+    assert(id>=0 && id<8);
+    ++playerQueries;
+    *p=indicators[id];
+    return *p==255;
+}
 unsigned hidGetNpadDeviceType(int id){return styles[id];}
 int hidsysGetUniquePadsFromNpad(int pad,HidsysUniquePadId *ids,int,int *n){
     ++queries;lightId=pad;*n=2;ids[0]={3};ids[1]={pad==32?(lite?4u:2u):proId};return 0;
@@ -173,6 +181,86 @@ namespace omnirec {
     u64 feedbackDeadline(u64){return 0;}
 }
 #include "feedback_step.hpp"
+static void pauseFeedback() {
+    profile=Profile{};
+    notify();
+    StepFeedback();
+    assert(!references && !event && !mayBePlaying);
+    static unsigned signals=0;
+    wake.store(+[]{++signals;});
+    const auto quietSends=sends,quietQueries=queries;
+    owner=9;
+    for(auto scene:{Start,Pause,Resume,Pause,Saved}) notify(scene);
+    assert(!event && !signals && !StepFeedback() && sends==quietSends && queries==quietQueries);
+
+    styles[32]=HidNpadStyleTag_NpadHandheld;
+    styles[0]=HidNpadStyleTag_NpadFullKey;
+    styles[7]=0;
+    proId=1; lite=rejectLight=false;
+    profile.scenes[Running]={Silent,70,Solid};
+    profile.scenes[Pause]={Double,65,Twice};
+    profile.scenes[Paused]={Silent,70,Breathe};
+    profile.scenes[Resume]={Short,85,Single};
+    profile.scenes[Saved]={Silent,70,Thrice};
+    auto step=[](unsigned ms) { clockMs+=ms; return StepFeedback(); };
+    notify(Start);
+    assert(step(1) && lightId==32 && packet.startIntensity==10 && references==1);
+    // A Pro controller pauses a recording started with attached Joy-Cons.
+    owner=1;
+    notify(Pause);
+    assert(step(1) && lightId==0 && motorId==0 && packet.totalFullCycles==1);
+    assert(packet.totalMiniCycles==4 && actual[0].amp_low>0);
+    assert(step(65) && !actual[0].amp_low);
+    assert(step(150) && actual[0].amp_low>0);
+    assert(step(65) && !actual[0].amp_low);
+    assert(step(920) && !packet.totalFullCycles && packet.miniCycles[0].transitionSteps==10);
+    assert(lightId==0 && sends==quietSends+4);
+    // A preview from a different controller must not change the loop owner.
+    preview(profile.scenes[Resume],0,clockMs,9);
+    assert(step(1) && motorId==32 && lightId==32);
+    endPreview(clockMs);
+    assert(step(1) && lightId==0 && owner==1 && !packet.totalFullCycles);
+    assert(!actual[0].amp_low);
+    // Resume supersedes the preview, even if the menu closes late.
+    preview(profile.scenes[Pause],0,clockMs,1);
+    assert(step(1) && motorId==0 && actual[0].amp_low>0);
+    owner=9;
+    notify();
+    assert(!step(1) && !references && !actual[0].amp_low);
+    notify(Resume);
+    endPreview(clockMs);
+    assert(step(1) && motorId==32 && lightId==32 && packet.totalMiniCycles==2);
+    assert(step(65) && !actual[0].amp_low);
+    assert(step(735) && packet.startIntensity==10 && !packet.totalFullCycles && lightId==32);
+    // Overwrite queued cues before dispatch, and interrupt a live pulse on save.
+    owner=1;
+    notify(Pause);
+    owner=9;
+    notify(Resume);
+    const auto before=sends;
+    assert(step(1) && sends==before+1 && motorId==32 && packet.totalMiniCycles==2);
+    owner=1;
+    notify(Pause);
+    assert(step(1) && motorId==0 && lightId==0 && actual[0].amp_low>0);
+    owner=9;
+    notify();
+    notify(Saved);
+    assert(step(1) && !actual[0].amp_low && lightId==32 && packet.totalMiniCycles==6);
+    assert(!step(2000) && !references && sends==before+4);
+    // A disabled pause still stops the old LED. Unknown input never falls back to P1.
+    notify(Start);
+    assert(step(1) && references);
+    profile.scenes[Pause]=profile.scenes[Paused]=Effect{};
+    notify(Pause);
+    assert(!step(1) && !references);
+    owner=0;
+    notify(Resume);
+    assert(!step(1) && !references && sends==before+4);
+    notify();
+    assert(!step(1) && !references && !event);
+    wake.store(nullptr);
+    puts("Pause/paused/resume: silent defaults, per-controller cues, loops, preemption, save and preview OK");
+}
 static void previewBreathing() {
     Controller device;
     device.preferred=device.loopPreferred=9;
@@ -388,7 +476,16 @@ int main() {
     p.stop(31100);
     lite=false;
     styles[0]=1;
-    assert(!Controller::captureSource(3));
+    assert(!Controller::captureSource(3) && !playerQueries);
+    assert(Controller::captureSource(3|(1<<16))==1);
+    assert(Controller::captureSource(3|(9<<16))==8);
+    assert(!Controller::captureSource(3|(7<<16)));
+    for(auto other:{1,0,255}) {
+        indicators[7]=other;
+        assert(!Controller::captureSource(3|(1<<16)));
+    }
+    indicators[7]=9;
+    assert(Controller::captureSource(2|(2<<8)|(1<<16))==9);
     p.device.loopPreferred=9;
     p.device.preferred=8;
     p.play({Short,70,Single},light,32000);
@@ -400,5 +497,6 @@ int main() {
     hotplug();
     menuOwnership();
     joyConReconnect();
+    pauseFeedback();
     puts("HID: 1-100% clamped motors, paired and fallback stop, busy/disabled, fade and dark tails OK");
 }

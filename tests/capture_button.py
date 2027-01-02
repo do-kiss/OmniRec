@@ -111,7 +111,7 @@ constexpr auto HiddbgNpadButton_Capture=1<<19,HidNpadButton_L=1<<6;
 struct HiddbgHdlsSessionId {};
 struct HiddbgHdlsStateList {
     int total_entries;
-    struct {struct {u64 handle;} handle;struct {u64 buttons;} state;struct {unsigned deviceType,npadInterfaceType;} device;} entries[16];
+    struct {struct {u64 handle;} handle;struct {u64 buttons;unsigned char indicator;} state;struct {unsigned deviceType,npadInterfaceType;} device;} entries[16];
 } data;
 int users=0,buffers=0,error=0;
 
@@ -348,12 +348,15 @@ int main(){
             return event;
         };
         auto twice=[&] {
+            data.entries[1].state.indicator=3;
             assert(!tick(10));
             assert(!tick(10,true) && !tick(50));
             assert(!tick(window,true) && !tick(50));
         };
         twice();
-        assert(!tick(window) && tick(1)==2 && !tick(10));
+        data.entries[1].state.indicator=0;
+        hint=0;
+        assert(!tick(window) && tick(1)==2 && (hint>>16)==3 && !tick(10));
         twice();
         assert(!tick(window,true) && !tick(150,true) && tick(40)==3);
         assert(!tick(window+5));
