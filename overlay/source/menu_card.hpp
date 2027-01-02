@@ -2,7 +2,7 @@
 #include <array>
 #include "icon.hpp"
 #include <math.h>
-#include <string.h>
+#include <cstring>
 #include "heap_buffer.hpp"
 namespace menuCard {
 #define OMNI_MENU_CARD
