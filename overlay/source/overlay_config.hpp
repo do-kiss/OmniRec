@@ -38,6 +38,8 @@ struct OverlayFile {
 // Same request format as the core. Partial edits preserve countdown opacity
 // and the history view even when no recorder process is running.
 inline bool saveRecording(uint64_t request) {
+    if(feedback::isModeRequest(request))
+        return setFeedbackMode<OverlayFile>(feedback::Mode(uint8_t(request)));
     if(viewRequest(request)) return saveView<OverlayFile>(request);
     if(request==BootOn || request==BootOff) return OverlayFile::setBoot(request==BootOn);
     if(request==LogOn || request==LogOff) {

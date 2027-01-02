@@ -12,6 +12,9 @@ struct FailRename : OverlayFile {
     }
 };
 int main() {
+    using feedback::Mode;
+    static_assert(feedback::nextMode(Mode::Default)==Mode::Custom &&
+                  feedback::nextMode(Mode::Custom)==Mode::Off && feedback::nextMode(Mode::Off)==Mode::Default);
     char buffer[ConfigBytes];
     for(unsigned i=0;i<24000;i++) {
         unsigned raw=withMode((i%3)|((i&7)<<2 & 12)|((i&24)<<4),i%KeyCount);
@@ -31,6 +34,7 @@ int main() {
         input.recording.stopSeconds=i%(timer::MaxSeconds+1);
         input.timerPicks={{uint16_t(1+i%timer::MaxSeconds),uint16_t(1+i/2),uint16_t(1+i/3)},uint8_t(i%9)};
         input.logging=bool(i%3);
+        input.feedbackMode=Mode(i%3);
         input.rightTime=i&2;
         input.recording.layers=i&AllLayers;
         const auto scene=i%feedback::Count;
@@ -44,6 +48,7 @@ int main() {
         e.brightness=1+(i/5)%15;
         e.speed=(i/75)%feedback::speeds;
         assert(encode(input,buffer,sizeof buffer) && decode(buffer,out));
+        assert(input.feedbackMode==out.feedbackMode);
         assert(out.controller.scenes[scene].pack()==e.pack());
         assert(input.recording.config==out.recording.config);
         assert(input.recording.countdownAlpha==out.recording.countdownAlpha);
@@ -102,13 +107,18 @@ int main() {
     assert(!fs::exists(file) && load<OverlayFile>(first));
     assert(!first.recording.stopSeconds && !first.timerPicks.selected);
     for(auto value:first.timerPicks.custom) assert(value==180);
-    for(unsigned i=0;i<feedback::Count;i++) {
-        const auto &e=first.controller.scenes[i];
-        assert(e.valid(i) && e.strength==70 && e.repeats==1 && e.brightness==10 && e.speed==2);
-        assert(e.cadence==(i==feedback::Countdown?feedback::Once:feedback::Normal));
-    }
     const auto bytes=OverlayFile::read(file,buffer,sizeof buffer);
-    assert(View(buffer,bytes).find("countdown = off,70,off,once,10,3\n")!=View::npos);
+    assert(first.feedbackMode==Mode::Default);
+    constexpr View preset=
+        "[controller]\nmode = default\n; rumble, strength, light, repeats/cadence, brightness, speed\n"
+        "start = long,50,single,1,10,2\nrecording = off,70,breathe,1,8,3\n"
+        "saved = triple,70,triple,1,10,5\ncancelled = short,50,single,1,10,2\n"
+        "failed = triple,70,rapid,1,10,5\ncountdown = double,50,heartbeat,each_second,10,4\n"
+        "pause = double,50,double,1,10,5\npaused = off,70,slow,1,10,3\nresume = double,70,double,1,10,5\n";
+    assert(View(buffer,bytes).ends_with(preset));
+    assert(!saveRecording(feedback::request(feedback::Start,{})));
+    assert(!saveRecording(feedback::ModeCommand+3));
+    assert(!saveRecording(feedback::ModeCommand+256));
     bool mode=false,rightTime=true;
     assert(loadHistory(mode,rightTime) && mode && !rightTime);
     Config disk{};
@@ -132,20 +142,23 @@ int main() {
     for(auto bad:{"short,75,single,2,7","short,75,single,2,0,1","off,50,solid,1,16,3",
                   "short,75,single,2,1,0","short,75,single,2,1,6","short,75,single,2,1,3,4"})
         assert(!readEffect(bad,feedback::Start,previousLed));
-    for(auto& scene:disk.controller.scenes) assert(!scene.enabled() && scene.strength==70);
+    assert(disk.feedbackMode==Mode::Default);
     assert(encode(disk,buffer,sizeof buffer));
     const View all(buffer);
     const auto cut=all.find("[controller]");
     assert(cut!=View::npos);
     Config defaults{};
     assert(decode(all.substr(0,cut),defaults));
-    for(auto& scene:defaults.controller.scenes) assert(!scene.enabled() && scene.strength==70);
+    assert(defaults.feedbackMode==Mode::Default);
+    assert(!decode(std::string(all)+"mode = off\n",defaults));
+    assert(!decode(std::string(all.substr(0,cut))+"[controller]\nmode = unknown\n",defaults));
     assert(decode(std::string(all.substr(0,cut))+"[controller]\nstart = short,50,off,1,10,3\n",defaults));
     assert(defaults.controller.scenes[feedback::Start].strength==50);
     assert(defaults.controller.scenes[feedback::Saved].strength==70);
-    assert(decode(all.substr(0,all.find("pause = off,70,off,1,10,3")),defaults));
+    assert(decode(all.substr(0,all.find("pause = double,50,double,1,10,5")),defaults));
     for(auto scene:{feedback::Pause,feedback::Paused,feedback::Resume})
-        assert(defaults.controller.scenes[scene].pack()==feedback::Effect{}.pack());
+        assert(defaults.controller.scenes[scene].pack()==feedback::Preset.scenes[scene].pack());
+    assert(saveRecording(feedback::modeRequest(Mode::Custom)));
     assert(!setEffect<OverlayFile>(feedback::Paused,{feedback::Double,70,feedback::Slow}));
     assert(!setEffect<OverlayFile>(feedback::Paused,{0,70,feedback::Slow,2}));
     assert(setEffect<OverlayFile>(feedback::Pause,{feedback::Double,70,feedback::Twice}));
@@ -159,6 +172,17 @@ int main() {
     assert(!decode(std::string(all.substr(0,cut))+"[controller]\nrecording = short,50,off,1\n",defaults));
     assert(!setEffect<OverlayFile>(feedback::Start,{feedback::Short,101,0,1}));
     assert(setEffect<OverlayFile>(feedback::Start,{feedback::Double,73,feedback::Breathe,4,7,4}));
+    feedback::Profile active{};
+    assert(setFeedbackMode<OverlayFile>(Mode::Off,&active));
+    for(auto e:active.scenes) assert(!e.enabled());
+    assert(!saveRecording(feedback::request(feedback::Start,{})));
+    assert(!setFeedbackMode<FailRename>(Mode::Default,&active));
+    assert(!active.scenes[feedback::Start].enabled());
+    assert(setFeedbackMode<OverlayFile>(Mode::Default,&active));
+    assert(active.scenes[feedback::Start].motor==feedback::Long);
+    assert(!setEffect<OverlayFile>(feedback::Start,{}));
+    assert(setFeedbackMode<OverlayFile>(Mode::Custom,&active));
+    assert(active.scenes[feedback::Start].motor==feedback::Double);
     const bool enabled=true;
     assert(change<OverlayFile>(nullptr,nullptr,&enabled));
     Preferences previous{withMode(Default|4|8,5),88};
@@ -218,6 +242,7 @@ int main() {
     assert(loadHistory(mode,rightTime) && mode && !rightTime);
     assert(!fs::exists(file) && !fs::exists(backup) && !fs::exists(temp));
     assert(saveRecording(LogOn) && readConfig<OverlayFile>(disk) && disk.recording.config==Default && disk.logging);
+    assert(saveRecording(feedback::modeRequest(Mode::Custom)));
     assert(saveRecording(feedback::request(feedback::Start,expected)));
     assert(readConfig<OverlayFile>(disk) && disk.controller.scenes[feedback::Start].pack()==expected.pack());
     assert(!fs::exists(ROOT));

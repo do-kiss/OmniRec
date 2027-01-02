@@ -115,8 +115,14 @@ for f in sorted((root/'lang').glob('*.json')):
         setting(key,'\uE14A')
     for label,choices in [('Quality',['High','Medium','Low']),('Record audio',['On','Off']),
                           ('Record OmniRec menu',['On','Off']),('Runtime log',['On','Off']),('OmniRec prefix',['On','Off']),
+                          ('Controller feedback',['Default','Custom','Off']),
                           ('Trigger mode',['Disabled','Press','Hold'])]:
         for v in choices: setting(label,d[v])
+    # The mode value moves up to 7 px either way on a rejected edit.
+    for mode in ('Default','Off'):
+        value_width=measure(d[mode].encode(),20)
+        title_width=measure(d['Controller feedback'].encode(),18)
+        assert 372-19-value_width-7 >= 19+title_width+5, (code,mode)
     combo='+++'
     setting('Shortcuts','\uE14A')
     for key in ('Assignments','Shortcut activation','Shortcut in use · Not saved','Button combinations','Capture button'):
@@ -267,10 +273,12 @@ for f in sorted((root/'lang').glob('*.json')):
         room=280-measure(value.encode(),16)
         assert measure(d[key].encode(),16)<=room,(code,d[key],value,room)
         test(room,16,d[key],16)
-    for k in ('On-screen cues','Controller feedback','Countdown feedback','Rumble','HOME light'):
+    for k in ('On-screen cues','Rumble and light','Countdown feedback','Rumble','HOME light'):
         test(339,16,d[k],16)
     for title in ('Countdown','Recording started','While recording','Recording paused','While paused','Recording resumed','Save complete','Countdown cancelled','Recording failed'):
         test(181,26,d[title],20)
+        # Off uses the full row without a navigation arrow.
+        test(372-38,23,d[title],20,d['Off'])
         for motor in ('','Short pulse','Long pulse','Double pulse','Triple pulse'):
             loop=title in ('While recording','While paused')
             if loop and motor: continue

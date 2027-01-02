@@ -74,11 +74,48 @@ static void lockFeedback(Item *row,bool locked) {
         row->clearValueColor();
     }
 }
+class FeedbackSwitch : public AutoRow<SettingItem> {
+    unsigned session=0;
+    u64 since=0;
+    bool pending=false;
+public:
+    using AutoRow::AutoRow;
+    void showMode(fb::Mode mode) {
+        pending=false;
+        since=0;
+        const bool off=mode==fb::Mode::Off;
+        setValue(tr(off?"Off":mode==fb::Mode::Custom?"Custom":"Default"),off);
+    }
+    void rejectEdit() {
+        warnLocked(true);
+        session=showCount;
+        pending=true;
+    }
+    void drawValue(Renderer *r,s32 offset,bool clicked) override {
+        // A scene can stay open for a preview. Start the animation only
+        // when the parent row is drawn again, never across overlay sessions.
+        if(!pending && !since) return SettingItem::drawValue(r,offset,clicked);
+        if(session==showCount) {
+            const auto now=uiTime();
+            if(pending) { pending=false; since=now; }
+            const auto age=now-since;
+            if(age<1500) {
+                const int x=getX()+getWidth()-19-value.width+shake(age);
+                const int y=r->getVerticalCenterBaseline(getY(),m_listItemHeight,value.font);
+                return paintLine(r,value,x,y,Renderer::a(errorInk()),since);
+            }
+        }
+        pending=false;
+        since=0;
+        SettingItem::drawValue(r,offset,clicked);
+    }
+};
 // Keep one layout and scrolling viewport for the entire value. Include
 // the divider in the disabled span so identical translated names are safe.
 class FeedbackItem : public SubmenuRow {
     fb::Effect effect{};
     unsigned caps=0;
+    bool off=false;
     std::vector<std::string> dimmed;
     void refreshColors() {
         dimmed.clear();
@@ -88,12 +125,16 @@ class FeedbackItem : public SubmenuRow {
             dimmed.emplace_back(std::string(effect.motor?" · ":"")+tr(lightLabels[effect.light]));
     }
 public:
-    using SubmenuRow::SubmenuRow;
-    void setEffect(fb::Effect e) {
+    // The third ListItem argument selects Ultrahand's native MiniListItem height.
+    explicit FeedbackItem(const char *label):SubmenuRow(label,"",true) {}
+    fb::Effect current() const { return effect; }
+    void setEffect(fb::Effect e,bool disabled=false) {
+        off=disabled;
         effect=e;
-        setValue(effectLabel(e));
+        setValue(effectLabel(e),off);
         refreshColors();
     }
+    void draw(Renderer *r) override { drawSubmenu(r,0,!off); }
     void setCapabilities(unsigned mask) {
         if(mask==caps) return;
         caps=mask;
@@ -111,6 +152,9 @@ class FeedbackMenu : public tsl::Gui {
     RecorderFrame *frame=nullptr;
     fb::Effect effect;
     FeedbackItem *parent;
+    FeedbackSwitch *modeRow;
+    // Only a custom scene has an editable slot in the parent page.
+    fb::Effect *custom;
     Item *timing=nullptr;
     Heading *title=nullptr;
     List *list=nullptr;
@@ -123,10 +167,22 @@ class FeedbackMenu : public tsl::Gui {
         FeedbackMenu *menu=nullptr;
         bool handleInput(u64 down,u64 held,const HidTouchState& touch,HidAnalogStickState l,HidAnalogStickState r) override {
             if(down) menu->input(down,false);
+            if(!menu->custom) {
+                if(down&(KEY_A|KEY_LEFT|KEY_RIGHT)) { menu->modeRow->rejectEdit(); return true; }
+                return false;
+            }
             return Base::handleInput(down,held,touch,l,r);
         }
         bool onTouch(tsl::elm::TouchEvent event,s32 x,s32 y,s32 px,s32 py,s32 ix,s32 iy) override {
-            if(event==tsl::elm::TouchEvent::Touch) menu->input(0,true);
+            if(event==tsl::elm::TouchEvent::Touch && this->inBounds(x,y)) menu->input(0,true);
+            if(!menu->custom) {
+                // A vertical swipe browses the page. Only a tap or a
+                // horizontal drag that began on this bar is an edit.
+                if(event==tsl::elm::TouchEvent::Release && this->inBounds(ix,iy) &&
+                   std::abs(y-iy)<=std::max(10,std::abs(x-ix)))
+                    menu->modeRow->rejectEdit();
+                return false;
+            }
             return Base::onTouch(event,x,y,px,py,ix,iy);
         }
     };
@@ -187,14 +243,16 @@ class FeedbackMenu : public tsl::Gui {
         return bindBar(new Steps(tr(label),"",names,nullptr,nullptr,{},"",true,true));
     }
     bool save(fb::Effect next) {
+        if(!custom) { modeRow->rejectEdit(); return false; }
         if(next.pack()==effect.pack()) return true;
         stopPreview();
         u32 rc=0;
         if(!sendSettings(fb::request(scene,next),rc) || rc) {
-            settingsError(title,rc);
+            if(rc==fb::ModeLocked) modeRow->rejectEdit();
+            else settingsError(title,rc);
             return false;
         }
-        effect=next;
+        *custom=effect=next;
         parent->setEffect(effect);
         title->setText(heading());
         sync();
@@ -227,8 +285,12 @@ class FeedbackMenu : public tsl::Gui {
         } else settingsError(title,rc,"Feedback unavailable");
     }
 public:
-    FeedbackMenu(unsigned i,fb::Effect e,FeedbackItem *item,unsigned n):scene(i),seconds(n),effect(e),parent(item){}
-    ~FeedbackMenu() override { stopPreview(); }
+    FeedbackMenu(unsigned i,FeedbackItem *item,unsigned n,fb::Effect *slot,FeedbackSwitch *row):
+        scene(i),seconds(n),effect(item->current()),parent(item),modeRow(row),custom(slot){}
+    ~FeedbackMenu() override {
+        stopPreview();
+        if(recordingLock.custom) recordingLock={};
+    }
     bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
         // Ultrahand pops the page if B is unhandled. Check before switching
         // input sources, which can itself stop the preview and hide the ring.
@@ -329,22 +391,3 @@ public:
         return frame;
     }
 };
-template<class Refresh> static void addFeedback(List *list,const omnirec::ini::Config& config,FeedbackItem *(&rows)[fb::Count],Refresh refresh) {
-    auto header=new Heading(tr("Controller feedback"));
-    list->addItem(header);
-    for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Pause,fb::Paused,fb::Resume,fb::Saved,fb::Cancel,fb::Failed}) {
-        auto item=new FeedbackItem(tr(sceneLabels[i]));
-        rows[i]=item;
-        item->setEffect(config.controller.scenes[i]);
-        item->setClickListener([i,item,header,refresh](u64 down) {
-            if(!(down&HidNpadButton_A)) return false;
-            refresh(item->getInputMode()!=tsl::InputMode::Controller);
-            if(item->isLocked) return true;
-            omnirec::ini::Config cfg{};
-            if(!omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) header->error(tr("Settings not saved"));
-            else tsl::changeTo<FeedbackMenu>(i,cfg.controller.scenes[i],item,omnirec::countdown(cfg.recording.config));
-            return true;
-        });
-        list->addItem(item);
-    }
-}

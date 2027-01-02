@@ -6,6 +6,7 @@ namespace omnirec::feedback {
 // Producers hold the recorder mutex. A stale menu close may only cancel its
 // own preview. The input thread always takes the latest complete command.
 inline constinit Profile profile{};
+inline constinit Mode mode=Mode::Default;
 // Only the input thread reads this flag. The profile itself stays under
 // the recorder mutex, and is scanned only on load or a settings change.
 inline constinit std::atomic<bool> needsSource{};
@@ -37,7 +38,7 @@ inline uint32_t previewRing(uint64_t now) {
 inline Effect stateLight() { return isLoop(activeLoop)?profile.scenes[activeLoop]:Effect{}; }
 inline void submit(Effect effect,Effect loop={},unsigned seconds=0,unsigned source=0) {
     // A disabled scene still has to silence its predecessor. Consecutive
-    // silent states need no HID thread wake, including the default profile.
+    // silent states need no HID thread wake when feedback is off.
     const bool enabled=effect.enabled() || loop.light;
     if(!enabled && !mayBePlaying && !previewing) return;
     mayBePlaying=enabled;

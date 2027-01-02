@@ -90,13 +90,13 @@ Under **On-screen cues**, set the countdown to 1–5 seconds or turn it off. Pla
 
 ### Controller feedback
 
-Controller feedback is **off by default**. You can set a different rumble pattern and HOME light for the countdown, recording start, successful save, cancellation and failure. During recording, you can use a continuous light effect, such as **Breathe**, to check recording status without showing the badge.
+Press **A** on **Controller feedback** to cycle through **Default**, **Custom** and **Off**. The default profile gives a cue each second of the countdown. The HOME light breathes while recording and blinks slowly while paused. You can preview the default effects with **Y** in a scene. Choose **Custom** to edit individual effects. Switching modes keeps your custom settings.
 
 <p align="center"><a href="assets/readme/controller-feedback.jpg"><img src="assets/readme/controller-feedback.jpg" width="720" alt="Six feedback settings with example patterns, including a breathing HOME light while recording"></a></p>
 
 ### Try a countdown pattern
 
-1. With the countdown enabled, open **Controller feedback → Countdown**. Press **A** on **Trigger mode** to switch between **At start only** and **Every second**.
+1. Enable the countdown, set **Controller feedback** to **Custom** and open **Countdown**. Press **A** on **Trigger mode** to switch between **At start only** and **Every second**.
 2. Choose a rumble pattern, a light pattern or both. The example below pairs **Short** rumble at 60% strength with a **Heartbeat** light.
 3. Press **Y** anywhere on this page to preview the countdown ring and controller effects together without starting a recording. Press **Y** again to restart the preview.
 

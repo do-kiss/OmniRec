@@ -160,15 +160,19 @@ using List=tsl::elm::List;
 struct RecordingLockNotice {
     u64 since=0,pressed=0;
     unsigned session=0;
+    bool custom=false;
 };
 static RecordingLockNotice recordingLock;
-static bool warnIfRecording(u32 rc) {
-    if(rc!=1) return false;
+static void warnLocked(bool custom) {
     const auto now=uiTime();
     // Repeated attempts shake again without restarting a long translation.
-    if(!recordingLock.pressed || recordingLock.session!=showCount)
-        recordingLock={now,now,showCount};
+    if(!recordingLock.pressed || recordingLock.session!=showCount || recordingLock.custom!=custom)
+        recordingLock={now,now,showCount,custom};
     else recordingLock.pressed=now;
+}
+static bool warnIfRecording(u32 rc) {
+    if(rc!=1) return false;
+    warnLocked(false);
     return true;
 }
 static constexpr int BylineWidth=235-85-16;
@@ -176,10 +180,12 @@ static bool drawRecordingLock(Renderer *r,int x,int y,u64 now) {
     if(!recordingLock.pressed) return false;
     const auto scene=packet&15;
     const auto age=now-recordingLock.pressed;
-    static const auto line=layout::fit(r,tr("Stop recording first"),BylineWidth,18,14);
+    static const auto stop=layout::fit(r,tr("Stop recording first"),BylineWidth,18,14);
+    static const auto custom=layout::fit(r,tr("Switch to Custom"),BylineWidth,18,14);
+    const auto& line=recordingLock.custom?custom:stop;
     const auto lifetime=std::max<u64>(2400,1700+layout::scrollMs(line.overflow));
     if(recordingLock.session!=showCount || age>=lifetime ||
-       (scene==0 && packetTick>recordingLock.pressed) || (scene>=5 && scene<=10)) {
+       (!recordingLock.custom && scene==0 && packetTick>recordingLock.pressed) || (scene>=5 && scene<=10)) {
         recordingLock={};
         return false;
     }
@@ -527,14 +533,63 @@ class IndicatorsMenu : public tsl::Gui {
     std::vector<std::string> delaySteps{tr("Off"),formatLabel("{n} s","1"),formatLabel("{n} s","2"),formatLabel("{n} s","3"),formatLabel("{n} s","4"),formatLabel("{n} s","5")};
     FeedbackAvailability hardware;
     FeedbackItem *rows[fb::Count]{};
+    FeedbackSwitch *feedbackSwitch=nullptr;
+    fb::Mode feedbackMode=fb::Mode::Off;
+    fb::Profile custom{};
     void updateCountdownRow(unsigned seconds) {
         countBar->disabled=seconds==0;
+        const bool off=feedbackMode==fb::Mode::Off;
         for(unsigned i=0;i<fb::Count;i++) {
             if(!rows[i]) continue;
             rows[i]->setCapabilities(hardware.caps);
-            lockFeedback(rows[i],!hardware.caps || (i==fb::Countdown && !seconds) ||
-                         (fb::isLoop(i) && !(hardware.caps&fb::Controller::LightAvailable)));
+            const bool unavailable=!hardware.caps || (fb::isLoop(i) && !(hardware.caps&fb::Controller::LightAvailable));
+            lockFeedback(rows[i],(i==fb::Countdown && !seconds) || (!off && unavailable));
         }
+    }
+    void showFeedback(fb::Mode mode) {
+        feedbackMode=mode;
+        const bool off=mode==fb::Mode::Off;
+        feedbackSwitch->showMode(mode);
+        const auto profile=fb::effective(mode,custom);
+        for(unsigned i=0;i<fb::Count;++i) rows[i]->setEffect(profile.scenes[i],off);
+        if(!off) hardware.refreshDevices(HidNpadButton_A,Item::getInputMode()!=tsl::InputMode::Controller,true);
+        updateCountdownRow(omnirec::countdown(config));
+    }
+    void addFeedback(List *list,const omnirec::ini::Config& cfg) {
+        custom=cfg.controller;
+        auto header=new Heading(tr("Rumble and light"));
+        list->addItem(header);
+        feedbackSwitch=new FeedbackSwitch(tr("Controller feedback"));
+        feedbackSwitch->setClickListener([this,header](u64 down) {
+            if(!(down&HidNpadButton_A)) return false;
+            const auto next=fb::nextMode(feedbackMode);
+            u32 rc=0;
+            if(!sendSettings(fb::modeRequest(next),rc) || rc) {
+                settingsError(header,rc);
+                return true;
+            }
+            recordingLock={};
+            header->setText(tr("Rumble and light"));
+            showFeedback(next);
+            return true;
+        });
+        list->addItem(feedbackSwitch);
+        list->addItem(new tsl::elm::CustomDrawer([](Renderer*,s32,s32,s32,s32){}),layout::afterFocus);
+        for(unsigned i : {fb::Countdown,fb::Start,fb::Running,fb::Pause,fb::Paused,fb::Resume,fb::Saved,fb::Cancel,fb::Failed}) {
+            auto item=rows[i]=new FeedbackItem(tr(sceneLabels[i]));
+            item->setClickListener([this,i,item](u64 down) {
+                if(!(down&HidNpadButton_A)) return false;
+                if(feedbackMode==fb::Mode::Off) { feedbackSwitch->rejectEdit(); return true; }
+                if(hardware.refreshDevices(HidNpadButton_A,item->getInputMode()!=tsl::InputMode::Controller))
+                    updateCountdownRow(delay->getIndex());
+                if(item->isLocked) return true;
+                auto slot=feedbackMode==fb::Mode::Custom?&custom.scenes[i]:nullptr;
+                tsl::changeTo<FeedbackMenu>(i,item,omnirec::countdown(config),slot,feedbackSwitch);
+                return true;
+            });
+            list->addItem(item);
+        }
+        showFeedback(cfg.feedbackMode);
     }
     void refresh() {
         updateCountdownRow(omnirec::countdown(config));
@@ -560,13 +615,15 @@ class IndicatorsMenu : public tsl::Gui {
 public:
     bool handleInput(u64 down,u64,const HidTouchState&,HidAnalogStickState,HidAnalogStickState) override {
         const bool touch=ult::stillTouching.load() && hardware.slot!=9;
-        if((down || touch) && hardware.refreshDevices(down,touch)) updateCountdownRow(delay->getIndex());
+        if(feedbackMode!=fb::Mode::Off && (down || touch) && hardware.refreshDevices(down,touch))
+            updateCountdownRow(delay->getIndex());
         return false;
     }
     void update() override {
-        if(hardware.refreshDevices()) updateCountdownRow(delay->getIndex());
+        if(feedbackMode!=fb::Mode::Off && hardware.refreshDevices()) updateCountdownRow(delay->getIndex());
     }
     IndicatorsMenu(u32 &value,u32 &percent):config(value),countAlpha(percent) {}
+    ~IndicatorsMenu() override { if(recordingLock.custom) recordingLock={}; }
     tsl::elm::Element *createUI() override {
         auto frame=new Frame(tr("Visuals and haptics"));
         auto list=new List();
@@ -604,11 +661,9 @@ public:
         bind(alpha);
 
         omnirec::ini::Config cfg{};
-        if(omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) addFeedback(list,cfg,rows,[this](bool touch) {
-            if(hardware.refreshDevices(HidNpadButton_A,touch)) updateCountdownRow(delay->getIndex());
-        });
-        hardware.refreshDevices(HidNpadButton_A,Item::getInputMode()!=tsl::InputMode::Controller,true);
         refresh();
+        if(omnirec::ini::inspect<omnirec::ini::OverlayFile>(cfg)) addFeedback(list,cfg);
+        else notice->error(tr("Cannot read settings"));
         frame->setContent(list);
         return frame;
     }

@@ -84,8 +84,10 @@ class TimerPage : public tsl::Gui {
         return (n+60)%60;
     }
     static tsl::Color fade(tsl::Color color,unsigned alpha) {
-        color.a=alpha;
-        return Renderer::a(color);
+        // Ultrahand can force opacity during capture. Apply the picker's
+        // local tint after that step so a highlight never hides its label.
+        color.a=std::min<unsigned>(Renderer::a(color).a,alpha);
+        return color;
     }
     // Incoming and outgoing digits occupy adjacent slots even when X jumps
     // over many values. Render only the visible rows using three font sizes.

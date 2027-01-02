@@ -55,6 +55,31 @@ bool sendSettings(u64 request,u32& rc) {
     ++writes;
     return true;
 }
+namespace timerPaint {
+namespace tsl {struct Color {unsigned rgb,a;};}
+struct Renderer {
+    static inline unsigned opacity=15,captureFloor=0;
+    static tsl::Color a(tsl::Color c) {
+        c.a=captureFloor?std::max(c.a,captureFloor):std::min(c.a,opacity);
+        return c;
+    }
+};
+'''+section('    static tsl::Color fade(', '    // Incoming')+r'''
+void check() {
+    for(unsigned rgb:{0xaaa,0xdf0,0xfff}) for(unsigned alpha=0;alpha<=15;++alpha) {
+        for(unsigned floor:{0,14,15}) {
+            Renderer::captureFloor=floor;
+            auto c=fade({rgb,15},alpha);
+            assert(c.rgb==rgb && c.a==alpha);
+        }
+        Renderer::captureFloor=0;
+        for(unsigned limit=0;limit<=15;++limit) {
+            Renderer::opacity=limit;
+            assert(fade({rgb,15},alpha).a==std::min(alpha,limit));
+        }
+    }
+}
+}
 namespace tsl {using Color=unsigned;}
 namespace menuCard {constexpr unsigned PauseAmber=0xf3bf;}
 struct SubmenuRow {
@@ -87,6 +112,7 @@ struct Page {
     void key(u64 down,u64 held=0) {handleInput(down,held,{},{},{});}
 };
 int main() {
+    timerPaint::check();
     Home m;
     auto& row=m.row;
     m.info.stopSeconds=180;

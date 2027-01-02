@@ -36,6 +36,32 @@ struct Profile {
     static_assert(Countdown==5 && Count==9);
     Effect scenes[Count]{{},{},{},{},{},Effect{.cadence=Once},{},{},{}};
 };
+enum class Mode : uint8_t { Default, Custom, Off };
+constexpr Mode nextMode(Mode m) {
+    return m==Mode::Default?Mode::Custom:m==Mode::Custom?Mode::Off:Mode::Default;
+}
+// Scene order matches the INI. The UI and INI use speeds 1..5, the
+// controller indexes ticks[] from zero.
+inline constexpr Profile Preset{{
+    {Long,   50,Single, 1,10,1},
+    {Silent, 70,Breathe,1, 8,2},
+    {Triple, 70,Thrice, 1,10,4},
+    {Short,  50,Single, 1,10,1},
+    {Triple, 70,Rapid,  1,10,4},
+    {Double, 50,Heart,  1,10,3,EachSecond},
+    {Double, 50,Twice,  1,10,4},
+    {Silent, 70,Slow,   1,10,2},
+    {Double, 70,Twice,  1,10,4}
+}};
+constexpr Profile effective(Mode mode,const Profile& custom) {
+    return mode==Mode::Default?Preset:mode==Mode::Custom?custom:Profile{};
+}
+constexpr uint64_t ModeCommand=0xe500000000000000ull;
+constexpr unsigned ModeLocked=6;
+constexpr uint64_t modeRequest(Mode mode) { return ModeCommand|uint8_t(mode); }
+constexpr bool isModeRequest(uint64_t request) {
+    return request>=ModeCommand && request<=modeRequest(Mode::Off);
+}
 constexpr uint64_t ProbeLight=0xe400000000000000ull;
 // Use distinct replies so an older core's generic IPC error is never a rejection.
 enum ProbeResult : unsigned { ProbeDeferred=0x50, ProbeAccepted, ProbeRejected };

@@ -199,6 +199,7 @@ int main(){
         assert(configure(layerRequest(before.config,VideoLayer::Menu,false))==1);
         assert(configure(shortcut::request({}))==1);
         assert(configure(feedback::request(feedback::Pause,{feedback::Double,70,feedback::Twice}))==1);
+        assert(configure(feedback::modeRequest(feedback::Mode::Custom))==1);
         assert(configure(ini::LogOn)==1 && !logging && !writing);
         assert(configure(timer::request(60))==1 && configure(timer::picksRequest(picks))==1);
         assert(configure(ini::historyRequest(false,false))==1 && configure(ini::historyRequest(true,true))==1);
@@ -247,8 +248,31 @@ int main(){
     assert(feedback::previewing && ((feedback::event.load()>>29)&7)==countdown(settings.load()));
     assert(!configure(feedback::EndPreview) && !feedback::previewing);
     const feedback::Effect light{0,50,feedback::Breathe,1};
+    using feedback::Mode;
+    assert(configure(feedback::request(feedback::Running,light))==feedback::ModeLocked);
+    assert(configure(feedback::ModeCommand+3)==2);
+    assert(!configure(feedback::modeRequest(Mode::Custom)));
     assert(!configure(feedback::request(feedback::Running,light)));
     assert(feedback::profile.scenes[feedback::Running].pack()==light.pack() && feedback::needsSource);
+    assert(!configure(feedback::request(feedback::Countdown,cue,feedback::Preview)));
+    assert(feedback::previewing);
+    assert(!configure(feedback::modeRequest(Mode::Off)));
+    assert(!feedback::previewing && !feedback::needsSource && !feedback::previewClock.load());
+    assert(!feedback::Effect::unpack(feedback::event.exchange(0)).enabled());
+    assert(configure(feedback::request(feedback::Running,{}))==feedback::ModeLocked);
+    assert(configure(feedback::request(feedback::Countdown,cue,feedback::Preview))==feedback::ModeLocked);
+    for(unsigned i=0;i<feedback::Count;i++) feedback::notify(i);
+    assert(!feedback::event.load());
+    assert(!configure(feedback::modeRequest(Mode::Default)) && feedback::needsSource);
+    for(unsigned i=0;i<feedback::Count;i++)
+        assert(feedback::profile.scenes[i].pack()==feedback::Preset.scenes[i].pack());
+    feedback::notify(feedback::Pause);
+    assert(feedback::Effect::unpack(feedback::event.load()).motor==feedback::Double);
+    assert(feedback::Effect::unpack(feedback::event.load()>>32).light==feedback::Slow);
+    assert(!configure(feedback::modeRequest(Mode::Custom)));
+    assert(feedback::profile.scenes[feedback::Running].pack()==light.pack());
+    for(unsigned i=0;i<feedback::Count;i++) if(i!=feedback::Running)
+        assert(!configure(feedback::request(i,feedback::Profile{}.scenes[i])));
     assert(!configure(feedback::request(feedback::Running,{})) && !feedback::needsSource);
     assert(!configure(feedback::request(feedback::Paused,light)) && feedback::needsSource);
     assert(configure(feedback::request(feedback::Paused,{feedback::Short,70,feedback::Solid}))==2);

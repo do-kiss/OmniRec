@@ -536,7 +536,8 @@ bool logging=false;
 void loadSettings() {
     omnirec::ini::Config config{};
     if(!omnirec::ini::load<RecordingFile>(config)) LogLine("config.ini: failed to load or initialize settings");
-    ::omnirec::feedback::profile=config.controller;
+    ::omnirec::feedback::mode=config.feedbackMode;
+    ::omnirec::feedback::profile=::omnirec::feedback::effective(config.feedbackMode,config.controller);
     ::omnirec::feedback::refreshRouting();
     logging=config.logging;
     LogSession(logging);
@@ -1133,6 +1134,7 @@ uint32_t configure(uint64_t request) {
     if(request==feedback::PreviewStatus) return feedback::previewResult.load();
     if(request==feedback::EndPreview) { feedback::endPreview(nowMs()); return 0; }
     if((request>>56)==(feedback::Preview>>56)) {
+        if(feedback::mode==feedback::Mode::Off) return feedback::ModeLocked;
         unsigned scene;
         feedback::Effect effect{};
         const unsigned source=(request>>40)&15;
@@ -1149,7 +1151,16 @@ uint32_t configure(uint64_t request) {
     if(ini::viewRequest(request)) return ini::saveView<RecordingFile>(request)?0:3;
     if(request==ini::BootOn || request==ini::BootOff)
         return RecordingFile::setBoot(request==ini::BootOn)?0:3;
+    if(feedback::isModeRequest(request)) {
+        const auto next=feedback::Mode(uint8_t(request));
+        if(!ini::setFeedbackMode<RecordingFile>(next,&feedback::profile)) return 3;
+        feedback::mode=next;
+        feedback::notify(); // Cancel a pending preview or the previous save cue.
+        feedback::refreshRouting();
+        return 0;
+    }
     if((request>>56)==(feedback::Command>>56)) {
+        if(feedback::mode!=feedback::Mode::Custom) return feedback::ModeLocked;
         unsigned scene;
         feedback::Effect effect{};
         if(!feedback::decode(request,scene,effect)) return 2;

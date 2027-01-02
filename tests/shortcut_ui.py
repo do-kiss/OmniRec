@@ -5,6 +5,7 @@ import subprocess, tempfile
 root=Path(__file__).resolve().parents[1]
 source=(root/'overlay/source/shortcuts_ui.hpp').read_text()
 main=(root/'overlay/source/main.cpp').read_text()
+feedback=(root/'overlay/source/feedback_ui.hpp').read_text()
 def method(start,end,src=source):
     a=src.index(start)
     return src[a:src.index(end,a)]
@@ -77,14 +78,36 @@ struct Renderer {
     int x=0;
     u64 since=0;
     static int a(int ink){return ink;}
+    int getVerticalCenterBaseline(int y,int h,int font){return y+(h+font)/2;}
     auto getTextDimensions(const std::string&,bool,int font){return std::pair{16*font,0};}
 };
 void paintLine(Renderer *r,const layout::Line& f,int x,int y,int ink,u64 since,int top,int bottom) {
-    assert(f.text=="Stop recording first" && f.width==134 && f.overflow==90);
+    assert((f.text=="Stop recording first" || f.text=="Switch to Custom") && f.width==134 && f.overflow==90);
     assert(x>=78 && x+f.width<235 && y==72 && top==0 && bottom==97 && ink==errorInk());
     r->x=x; r->since=since;
 }
 '''+method('struct RecordingLockNotice','static void drawLogo',main)+r'''
+namespace fb=omnirec::feedback;
+struct SettingItem {
+    layout::Line value{};
+    int m_listItemHeight=70;
+    int getX(){return 10;}
+    int getY(){return 120;}
+    int getWidth(){return 372;}
+    void setValue(const char* s,bool faint) {
+        value={s,20,60};
+        assert(faint==(value.text=="Off"));
+    }
+    virtual void drawValue(Renderer *r,s32,bool) { r->x=-1; }
+};
+template<class T> struct AutoRow : T {};
+void paintLine(Renderer *r,const layout::Line& line,int x,int y,int color,u64 since) {
+    assert((line.text=="Default" || line.text=="Off") && y==165 && color==errorInk());
+    r->x=x;
+    r->since=since;
+}
+'''+method('class FeedbackSwitch :','\n};',feedback)+r'''
+};
 namespace ult {
     void convertComboToUnicode(std::string& label) {
         assert(label!="CAPTURE");
@@ -262,6 +285,31 @@ int main() {
     assert(!draw());
     assert(warnIfRecording(1)); packet=0; packetTick=++now;
     assert(!draw());
+    FeedbackSwitch row;
+    auto valueX=[&](){row.drawValue(&r,0,false);return r.x;};
+    for(auto mode:{fb::Mode::Default,fb::Mode::Off}) {
+        row.showMode(mode);
+        assert(valueX()==-1);
+        row.rejectEdit();
+        packetTick=++now;
+        assert(draw() && recordingLock.custom);
+        if(mode==fb::Mode::Default) now+=5000; // stay on the preview page
+        assert(valueX()==303 && r.since==now);
+        now+=20;
+        assert(valueX()==310);
+        row.rejectEdit();
+        assert(valueX()==303);
+        now+=20;
+        assert(draw() && r.x==92 && valueX()==310);
+        now+=5000;
+        assert(!draw() && valueX()==-1);
+        row.rejectEdit(); ++showCount;
+        assert(!draw() && valueX()==-1);
+        row.rejectEdit();
+        row.showMode(fb::Mode::Custom);
+        assert(valueX()==-1);
+        recordingLock={};
+    }
     busy=false;
     e.choose(6);
     press(HidNpadButton_A);

@@ -259,7 +259,7 @@ static void pauseFeedback() {
     notify();
     assert(!step(1) && !references && !event);
     wake.store(nullptr);
-    puts("Pause/paused/resume: silent defaults, per-controller cues, loops, preemption, save and preview OK");
+    puts("Pause/paused/resume: silent profile, per-controller cues, loops, preemption, save and preview OK");
 }
 static void previewBreathing() {
     Controller device;

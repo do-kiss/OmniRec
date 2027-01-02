@@ -64,9 +64,11 @@ constexpr bool viewRequest(uint64_t request) {
 struct Config {
     Preferences recording{};
     bool showNames=true,logging=false;
-    feedback::Profile controller{};
+    // Keep the editable profile intact across preset and off selections.
+    feedback::Profile controller=feedback::Preset;
     bool rightTime=false;
     timer::QuickPicks timerPicks{};
+    feedback::Mode feedbackMode=feedback::Mode::Default;
 };
 inline constexpr Config DefaultConfig{};
 static_assert([] {
@@ -77,7 +79,8 @@ static_assert([] {
 inline constexpr const char *scenes[]={"start","recording","saved","cancelled","failed","countdown",
                                        "pause","paused","resume"};
 static_assert(sizeof scenes/sizeof *scenes==feedback::Count);
-static_assert(29+feedback::Count<40); // Keep controller and history fields below the shortcut bits.
+static_assert(29+feedback::Count<39); // Bit 39 selects the feedback mode, shortcuts start at 40.
+inline constexpr const char *feedbackModes[]={"default","custom","off"};
 inline constexpr const char *motors[]={"off","short","long","double","triple"};
 inline constexpr const char *lights[]={"off","single","double","triple","breathe","heartbeat","rapid","solid","slow"};
 inline bool readEffect(View v,unsigned scene,feedback::Effect& e) {
@@ -138,7 +141,8 @@ inline constexpr size_t ConfigBytes=1280;
 inline bool decode(View text,Config& out) {
     bool showNames=true,logging=false;
     bool rightTime=false;
-    feedback::Profile profile{};
+    feedback::Profile profile=feedback::Preset;
+    auto feedbackMode=feedback::Mode::Default;
     Preferences prefs{};
     unsigned oldPause=2,oldStep=0,oldReplay=1;
     auto& raw=prefs.config;
@@ -213,6 +217,11 @@ inline bool decode(View text,Config& out) {
             } else if(key=="capsule_transparency" && n<=100) {
                 field=11; raw=withTransparency(raw,n);
             }
+        } else if(section=="controller" && key=="mode") {
+            const auto mode=choice(v,feedbackModes);
+            if(mode>unsigned(feedback::Mode::Off)) return false;
+            feedbackMode=feedback::Mode(mode);
+            field=39;
         } else if(section=="controller") {
             const auto index=choice(key,scenes);
             if(index>=feedback::Count || !readEffect(v,index,profile.scenes[index])) return false;
@@ -260,7 +269,7 @@ inline bool decode(View text,Config& out) {
     raw=showRecord(raw,prefs.bindings.action[0]);
     raw|=(basis*names::Styles+format)<<24;
     if(!valid(raw)) return false;
-    out={prefs,showNames,logging,profile,rightTime,picks};
+    out={prefs,showNames,logging,profile,rightTime,picks,feedbackMode};
     return true;
 }
 inline bool encode(const Config& config,char *buf,size_t capacity) {
@@ -268,7 +277,7 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
     const auto raw=prefs.config,rule=naming(raw);
     if(!valid(raw) || !prefs.bindings.valid() || !timer::valid(prefs.stopSeconds) || prefs.countdownAlpha>100 || prefs.gapStep>GapMaxStep) return false;
     const auto& picks=config.timerPicks;
-    if(!picks.valid()) return false;
+    if(!picks.valid() || config.feedbackMode>feedback::Mode::Off) return false;
     auto enabled=[&](VideoLayer layer){return flags[bool(prefs.layers&layerBit(layer))];};
     const auto& a=prefs.bindings.action;
     int n=std::snprintf(buf,capacity,
@@ -277,7 +286,8 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
         "[shortcut]\nrecord = %s,%s,%u,%u\npause = %s,%s,%u,%u\nreplay = %s,%s,%u,%u\ntap_interval_ms = %u\n\n"
         "[display]\ncountdown_seconds = %u\ncountdown_transparency = %u\n"
         "capsule_enabled = %s\ncapsule_position = %s\ncapsule_transparency = %u\n\n"
-        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\ntop_right = %s\n\n[diagnostics]\nlogging = %s\n",
+        "[filename]\nbasis = %s\nstyle = %s\nprefix = %s\n\n[history]\nsecond_line = %s\ntop_right = %s\n\n[diagnostics]\nlogging = %s\n\n"
+        "[controller]\nmode = %s\n; rumble, strength, light, repeats/cadence, brightness, speed\n",
         qualities[raw&3],unsigned(prefs.stopSeconds),resolution(raw),fps(raw),flags[!(raw&8)],prefs.mp4?"mp4":"mkv",
         enabled(VideoLayer::Menu),enabled(VideoLayer::Overlays),enabled(VideoLayer::Badge),
         enabled(VideoLayer::Volume),enabled(VideoLayer::Quick),enabled(VideoLayer::Power),
@@ -288,15 +298,15 @@ inline bool encode(const Config& config,char *buf,size_t capacity) {
         gapMs(prefs.gapStep),countdown(raw),prefs.countdownAlpha,
         flags[!(raw&256)],positions[position(raw)],transparency(raw),
         bases[names::basis(rule)],styles[names::style(rule)],flags[names::prefixed(rule)],
-        config.showNames?"filename":"duration",config.rightTime?"duration":"size",flags[config.logging]);
+        config.showNames?"filename":"duration",config.rightTime?"duration":"size",flags[config.logging],
+        feedbackModes[unsigned(config.feedbackMode)]);
     if(n<=0 || size_t(n)>=capacity) return false;
     for(unsigned i=0;i<feedback::Count;i++) {
         const auto e=config.controller.scenes[i];
         if(!e.valid(i)) return false;
         const char count[]={char('0'+e.repeats),0};
         const char *play=e.cadence==feedback::Once?"once":e.cadence==feedback::EachSecond?"each_second":count;
-        int wrote=std::snprintf(buf+n,capacity-n,"%s%s = %s,%u,%s,%s,%u,%u\n",
-            i?"":"\n[controller]\n; rumble, strength, light, repeats/cadence, brightness, speed\n",scenes[i],
+        int wrote=std::snprintf(buf+n,capacity-n,"%s = %s,%u,%s,%s,%u,%u\n",scenes[i],
             motors[e.motor],unsigned(e.strength),lights[e.light],play,unsigned(e.brightness),unsigned(e.speed+1));
         if(wrote<=0 || size_t(wrote)>=capacity-n) return false;
         n+=wrote;
@@ -350,9 +360,17 @@ template<class FS> bool load(Config& config) {
     config=DefaultConfig;
     return save<FS>(config);
 }
+template<class FS> bool setFeedbackMode(feedback::Mode mode,feedback::Profile *active=nullptr) {
+    Config config{};
+    if(mode>feedback::Mode::Off || !load<FS>(config)) return false;
+    config.feedbackMode=mode;
+    if(!save<FS>(config)) return false;
+    if(active) *active=feedback::effective(mode,config.controller);
+    return true;
+}
 template<class FS> bool setEffect(unsigned scene,feedback::Effect e) {
     Config config{};
-    if(!e.valid(scene) || !load<FS>(config)) return false;
+    if(!e.valid(scene) || !inspect<FS>(config) || config.feedbackMode!=feedback::Mode::Custom) return false;
     config.controller.scenes[scene]=e;
     return save<FS>(config);
 }
